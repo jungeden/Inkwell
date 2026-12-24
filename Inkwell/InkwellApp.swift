@@ -2,7 +2,12 @@
 //  InkwellApp.swift
 //  Inkwell
 //
-//  앱의 시작점(@main). 창, 메뉴 명령, 앱 수명주기 설정을 담당한다.
+//  앱의 시작점(@main). 창 그룹, 메뉴 명령, 앱 수명주기 설정을 담당한다.
+//
+//  구조 (2단계)
+//   - 전역 데이터 관리자는 없다. 창마다 EditorSession 이 따로 만들어지고(WindowRoot),
+//     같은 프로젝트는 ProjectRegistry 를 통해 하나의 ProjectDocument 를 공유한다.
+//   - 메뉴 명령은 "지금 포커스된 창의 세션"(@FocusedObject)에게 전달된다.
 //
 
 import SwiftUI
@@ -11,48 +16,109 @@ import AppKit
 @main
 struct InkwellApp: App {
 
-    /// 앱 전체에서 공유하는 단 하나의 데이터 관리자.
-    /// @StateObject : 앱이 살아 있는 동안 한 번만 만들어서 유지한다.
-    @StateObject private var store = ProjectStore()
-
     /// AppKit 수준의 앱 이벤트(마지막 창 닫힘 등)를 받기 위한 델리게이트 연결.
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        WindowGroup {
-            ContentView()
-                .environmentObject(store)           // 모든 하위 View 가 store 를 꺼내 쓸 수 있게 주입
-                .frame(minWidth: 820, minHeight: 520)
+        // id 를 붙여 두면 메뉴 명령에서 openWindow(id: "main") 으로 새 창을 열 수 있다.
+        WindowGroup(id: "main") {
+            WindowRoot()
         }
         .commands {
-            // 기본 "새로 만들기" 메뉴 항목을 우리 기능으로 교체
-            CommandGroup(replacing: .newItem) {
-                Button("프로젝트 폴더 열기 / 만들기…") {
-                    store.presentOpenPanel()
-                }
-                .keyboardShortcut("o")
-
-                Button("새 챕터") {
-                    store.createChapterAndSelect()
-                }
-                .keyboardShortcut("n")
-                .disabled(store.meta == nil)        // 프로젝트가 없으면 비활성화
-            }
-
-            // 기본 "저장" 메뉴 항목 교체 (⌘S)
-            CommandGroup(replacing: .saveItem) {
-                Button("저장") {
-                    store.saveNow()
-                }
-                .keyboardShortcut("s")
-                .disabled(store.meta == nil)
-            }
+            InkwellCommands()
         }
     }
 }
 
-/// AppKit 앱 델리게이트. 지금은 "창을 닫으면 앱도 종료"만 설정한다.
-/// (종료 시 저장은 ProjectStore 가 willTerminate 알림으로 처리한다.)
+// MARK: - 메뉴 명령
+
+struct InkwellCommands: Commands {
+
+    /// 지금 포커스된 창의 세션. (창이 없거나 포커스가 없으면 nil)
+    @FocusedObject private var session: EditorSession?
+
+    @Environment(\.openWindow) private var openWindow
+
+    // 집중 모드 / 타자기 스크롤은 모든 창이 공유하는 앱 설정이다.
+    @AppStorage("inkwell.focusMode") private var focusMode = false
+    @AppStorage("inkwell.typewriterMode") private var typewriterMode = false
+
+    var body: some Commands {
+
+        // 기본 "새로 만들기" 항목을 우리 기능으로 교체
+        CommandGroup(replacing: .newItem) {
+            Button("새 창") {
+                // 같은 프로젝트를 새 창에서 열도록 경로를 넘겨 두고 창을 만든다.
+                ProjectRegistry.shared.pendingURL = session?.projectURL
+                openWindow(id: "main")
+            }
+            .keyboardShortcut("n", modifiers: [.command, .shift])
+
+            Divider()
+
+            Button("프로젝트 폴더 열기 / 만들기…") {
+                session?.presentOpenPanel()
+            }
+            .keyboardShortcut("o")
+
+            Button("새 챕터") {
+                session?.createChapterAndSelect()
+            }
+            .keyboardShortcut("n")
+            .disabled(session?.document == nil)
+        }
+
+        // 기본 "저장" 항목 교체 (⌘S)
+        CommandGroup(replacing: .saveItem) {
+            Button("저장") {
+                session?.saveNow()
+            }
+            .keyboardShortcut("s")
+            .disabled(session?.document == nil)
+        }
+
+        // 새 메뉴: "집필"
+        CommandMenu("집필") {
+            Toggle("집중 모드", isOn: $focusMode)
+                .keyboardShortcut("d", modifiers: [.command, .shift])
+
+            Toggle("타자기 스크롤", isOn: $typewriterMode)
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+
+            Divider()
+
+            Button("프로젝트 전체 검색 / 바꾸기") {
+                session?.toggleSidePanel(.search)
+            }
+            .keyboardShortcut("f", modifiers: [.command, .shift])
+            .disabled(session?.document == nil)
+
+            Button("이전 버전 보기") {
+                session?.toggleSidePanel(.history)
+            }
+            .keyboardShortcut("y", modifiers: [.command, .shift])
+            .disabled(session?.document == nil)
+
+            Divider()
+
+            Button("새 권(부) 만들기…") {
+                session?.showNewVolumePrompt = true
+            }
+            .keyboardShortcut("n", modifiers: [.command, .option])
+            .disabled(session?.document == nil)
+
+            Button("프로젝트 설정…") {
+                session?.showSettings = true
+            }
+            .disabled(session?.document == nil)
+        }
+    }
+}
+
+// MARK: - 앱 델리게이트
+
+/// 지금은 "마지막 창을 닫으면 앱도 종료"만 설정한다.
+/// (저장은 각 EditorSession 이 창 닫힘/앱 종료 알림으로 처리한다.)
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true

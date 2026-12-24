@@ -2,48 +2,56 @@
 //  ContentView.swift
 //  Inkwell
 //
-//  화면 구성:
-//   - 프로젝트가 없을 때 → WelcomeView (폴더 열기 버튼)
-//   - 프로젝트가 있을 때 → 왼쪽 챕터 사이드바 + 오른쪽 에디터 + 하단 상태바
+//  창 하나의 최상위 화면들.
+//   WindowRoot    : 창 하나의 뿌리. 이 창의 EditorSession 을 만들고 하위 화면에 나눠 준다.
+//   WelcomeView   : 프로젝트가 없을 때의 첫 화면
+//   WorkspaceView : 챕터 사이드바 + 에디터 + 상태바 + (오른쪽) 검색/이전 버전 패널
 //
-//  View 는 "그리기"만 담당하고, 실제 처리는 모두 ProjectStore 에 맡긴다.
+//  View 는 "그리기"만 담당하고, 실제 처리는 EditorSession / ProjectDocument 에 맡긴다.
 //
 
 import SwiftUI
 
-// MARK: - 최상위 화면
+// MARK: - 창의 뿌리
 
-struct ContentView: View {
+@MainActor
+struct WindowRoot: View {
 
-    @EnvironmentObject var store: ProjectStore
+    /// 이 창 전용 편집 세션. 창이 살아 있는 동안 한 번만 만들어진다.
+    @StateObject private var session = EditorSession()
 
     var body: some View {
         Group {
-            if store.meta == nil {
+            if session.document == nil {
                 WelcomeView()
             } else {
                 WorkspaceView()
             }
         }
-        // store.errorMessage 가 생기면 알림창을 띄우고, 닫으면 다시 nil 로 되돌린다.
+        .environmentObject(session)
+        // 메뉴 명령(InkwellCommands)이 "지금 포커스된 창의 세션"을 찾을 수 있게 등록한다.
+        .focusedSceneObject(session)
+        // 이 창의 NSWindow 를 세션에 알려 준다. (다른 창에서 앞으로 가져오기, 닫힘 감지)
+        .background(WindowAccessor { session.attachWindow($0) })
+        .frame(minWidth: 820, minHeight: 520)
+        // session.errorMessage 가 생기면 알림창을 띄우고, 닫으면 다시 nil 로 되돌린다.
         .alert("알림",
                isPresented: Binding(
-                   get: { store.errorMessage != nil },
-                   set: { if !$0 { store.errorMessage = nil } }
+                   get: { session.errorMessage != nil },
+                   set: { if !$0 { session.errorMessage = nil } }
                )) {
             Button("확인", role: .cancel) {}
         } message: {
-            Text(store.errorMessage ?? "")
+            Text(session.errorMessage ?? "")
         }
     }
 }
 
 // MARK: - 환영 화면
 
-/// 프로젝트가 열려 있지 않을 때 보이는 첫 화면.
 struct WelcomeView: View {
 
-    @EnvironmentObject var store: ProjectStore
+    @EnvironmentObject var session: EditorSession
 
     var body: some View {
         VStack(spacing: 16) {
@@ -59,7 +67,7 @@ struct WelcomeView: View {
                 .foregroundStyle(.secondary)
 
             Button("프로젝트 폴더 열기 / 만들기…") {
-                store.presentOpenPanel()
+                session.presentOpenPanel()
             }
             .keyboardShortcut(.defaultAction)
             .controlSize(.large)
@@ -69,108 +77,104 @@ struct WelcomeView: View {
     }
 }
 
-// MARK: - 작업 화면 (사이드바 + 에디터)
+// MARK: - 작업 화면
 
 struct WorkspaceView: View {
 
-    @EnvironmentObject var store: ProjectStore
+    @EnvironmentObject var session: EditorSession
+
+    // 집중 모드 / 타자기 스크롤 설정. 모든 창이 같은 값을 공유한다.
+    @AppStorage("inkwell.focusMode") private var focusMode = false
+    @AppStorage("inkwell.typewriterMode") private var typewriterMode = false
+
+    /// "새 권 만들기" 알림창의 입력값.
+    @State private var newVolumeTitle = ""
 
     var body: some View {
         NavigationSplitView {
             ChapterSidebar()
-                .navigationSplitViewColumnWidth(min: 190, ideal: 230, max: 340)
+                .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 360)
         } detail: {
-            if store.selectedChapterID == nil {
-                // 챕터가 선택되지 않은 드문 상태 (예: 방금 삭제한 직후)
-                Text("왼쪽에서 챕터를 선택하세요.")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                VStack(spacing: 0) {
-                    // $store.text : store.text 와 양방향으로 연결된 바인딩
-                    EditorView(text: $store.text, onEdit: { store.textEdited() })
+            HStack(spacing: 0) {
+                editorColumn
+
+                // 오른쪽 패널 (검색 / 이전 버전)
+                if let panel = session.sidePanel {
                     Divider()
-                    StatusBarView()
+                    Group {
+                        switch panel {
+                        case .search:  SearchPanel()
+                        case .history: HistoryPanel()
+                        }
+                    }
+                    .frame(width: 340)
                 }
             }
         }
-        .navigationTitle(store.meta?.title ?? "Inkwell")
+        .navigationTitle(windowTitle)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    store.createChapterAndSelect()
-                } label: {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button { session.createChapterAndSelect() } label: {
                     Label("새 챕터", systemImage: "plus")
                 }
                 .help("새 챕터 (⌘N)")
+
+                Button { session.toggleSidePanel(.search) } label: {
+                    Label("전체 검색", systemImage: "magnifyingglass")
+                }
+                .help("프로젝트 전체 검색 / 바꾸기 (⇧⌘F)")
+
+                Button { session.toggleSidePanel(.history) } label: {
+                    Label("이전 버전", systemImage: "clock.arrow.circlepath")
+                }
+                .help("이전 버전 보기 (⇧⌘Y)")
+
+                Button { session.showSettings = true } label: {
+                    Label("프로젝트 설정", systemImage: "gearshape")
+                }
+                .help("프로젝트 설정")
             }
         }
-    }
-}
-
-// MARK: - 챕터 사이드바
-
-struct ChapterSidebar: View {
-
-    @EnvironmentObject var store: ProjectStore
-
-    /// 지금 제목을 편집 중인 챕터 (nil 이면 편집 중인 챕터 없음).
-    @State private var renamingID: UUID?
-    /// 제목 편집창에 들어 있는 임시 글자.
-    @State private var draftTitle: String = ""
-
-    var body: some View {
-        // selection 바인딩을 직접 만든 이유:
-        //  선택이 바뀌는 순간 store.selectChapter(_:) 가 호출되어
-        //  "이전 챕터 저장 → 새 챕터 로드" 순서가 보장되도록 하기 위해서다.
-        List(selection: Binding(
-            get: { store.selectedChapterID },
-            set: { store.selectChapter($0) }
-        )) {
-            ForEach(store.meta?.chapters ?? []) { chapter in
-                row(for: chapter)
-                    .tag(chapter.id)
-                    .contextMenu {
-                        Button("이름 변경") {
-                            draftTitle = chapter.title
-                            renamingID = chapter.id
-                        }
-                        Divider()
-                        Button("휴지통으로 이동", role: .destructive) {
-                            store.deleteChapter(chapter.id)
-                        }
-                    }
+        .sheet(isPresented: $session.showSettings) {
+            ProjectSettingsView().environmentObject(session)
+        }
+        .alert("새 권 만들기", isPresented: $session.showNewVolumePrompt) {
+            TextField("권 이름 (예: 1권, 제2부)", text: $newVolumeTitle)
+            Button("만들기") {
+                session.addVolume(title: newVolumeTitle)
+                newVolumeTitle = ""
             }
-            // 드래그로 순서 변경
-            .onMove { source, destination in
-                store.moveChapters(from: source, to: destination)
-            }
+            Button("취소", role: .cancel) { newVolumeTitle = "" }
         }
     }
 
-    /// 사이드바의 한 줄: [제목 .......... 글자 수]
+    /// 창 제목: "작품 제목 — 챕터 제목"
+    private var windowTitle: String {
+        guard let doc = session.document else { return "Inkwell" }
+        if let id = session.selectedChapterID, let chapter = doc.chapter(id) {
+            return "\(doc.meta.title) — \(chapter.title)"
+        }
+        return doc.meta.title
+    }
+
+    /// 에디터 + 상태바. 챕터가 선택되지 않았으면 안내 문구.
     @ViewBuilder
-    private func row(for chapter: ChapterMeta) -> some View {
-        HStack {
-            if renamingID == chapter.id {
-                // 이름 변경 모드: Return 으로 확정
-                TextField("챕터 이름", text: $draftTitle)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit {
-                        store.renameChapter(chapter.id, to: draftTitle)
-                        renamingID = nil
-                    }
-            } else {
-                Text(chapter.title)
-                    .lineLimit(1)
-            }
-
-            Spacer()
-
-            Text("\((store.chapterCharCounts[chapter.id] ?? 0).formatted())자")
-                .font(.caption)
-                .monospacedDigit()
+    private var editorColumn: some View {
+        if session.selectedChapterID == nil {
+            Text("왼쪽에서 챕터를 선택하세요.\n(다른 창에서 열려 있는 챕터는 선택하면 그 창이 앞으로 옵니다.)")
+                .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            VStack(spacing: 0) {
+                EditorView(text: $session.text,
+                           pendingSelection: $session.pendingSelection,
+                           focusMode: focusMode,
+                           typewriterMode: typewriterMode,
+                           onEdit: { session.textEdited() })
+                Divider()
+                StatusBarView()
+            }
         }
     }
 }

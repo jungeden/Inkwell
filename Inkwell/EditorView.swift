@@ -2,32 +2,32 @@
 //  EditorView.swift
 //  Inkwell
 //
-//  AppKit 의 NSTextView 를 SwiftUI 에서 쓸 수 있게 감싼 에디터.
+//  AppKit 의 NSTextView 를 SwiftUI 에서 쓸 수 있게 감싼 에디터. (2단계: 집중 모드 / 타자기 스크롤 추가)
 //
 //  왜 SwiftUI 의 TextEditor 를 안 쓰나?
-//   - 줄 간격, 폰트, 맞춤법 자동수정 끄기, 찾기 바(⌘F), 커서/선택 제어 같은
-//     "글쓰기 도구에 꼭 필요한 기능"이 TextEditor 에는 거의 없다.
-//   - 3단계 이후의 인물 이름 하이라이트, 타자기 스크롤 등은 NSTextView 의
-//     textStorage / layoutManager 를 직접 만져야 가능하다.
+//   줄 간격, 맞춤법 자동수정 끄기, 찾기 바(⌘F), 커서/선택 제어, 부분 서식(집중 모드)처럼
+//   글쓰기 도구에 꼭 필요한 기능이 TextEditor 에는 거의 없다.
 //
-//  ⚠️ 한글 입력(IME) 주의 — 이 파일에서 가장 중요한 부분
+//  ⚠️ 한글 입력(IME) 주의 — 이 파일에서 가장 중요한 규칙
 //   한글은 "ㅎ → 하 → 한" 처럼 글자가 완성되기 전 "조합 중(marked text)" 상태가 있다.
-//   조합 중에 코드로 텍스트/서식을 바꾸면 입력이 끊기거나 글자가 중복된다.
-//   그래서 아래 두 곳에서 `textView.hasMarkedText()` 를 검사해 조합 중이면 아무것도 하지 않는다.
-//     (1) Coordinator.textDidChange  : 조합 중에는 상태 동기화를 건너뜀
-//     (2) updateNSView               : 조합 중에는 SwiftUI → 뷰 방향 덮어쓰기를 건너뜀
+//   조합 중에 코드로 텍스트/서식/스크롤을 건드리면 입력이 끊기거나 글자가 중복된다.
+//   그래서 모든 "텍스트에 손대는 곳"은 `textView.hasMarkedText()` 가 true 면 아무것도 하지 않는다.
+//
+//  TextKit 1 사용
+//   집중 모드(임시 속성)와 타자기 스크롤(줄 위치 계산)은 NSLayoutManager(TextKit 1)의 API 를 쓴다.
+//   macOS 13+ 의 NSTextView 는 기본이 TextKit 2 이므로, 만들 때 `textView.layoutManager` 에
+//   한 번 접근해서 TextKit 1 호환 모드로 전환시킨다. (콘솔에 안내 로그가 한 줄 찍힐 수 있다.)
 //
 
 import SwiftUI
 import AppKit
 
-// MARK: - 에디터 서식(폰트, 줄 간격)
+// MARK: - 에디터 서식
 
 /// 에디터의 모양을 한곳에 모아 둔 설정. 나중에 설정 화면을 만들 때 여기만 바꾸면 된다.
 enum EditorStyle {
 
-    /// 본문 폰트. 소설 집필에 어울리는 "AppleMyungjo"(애플 명조)를 우선 쓰고,
-    /// 없으면 시스템 폰트로 대체한다.
+    /// 본문 폰트. 소설에 어울리는 "AppleMyungjo"(애플 명조)를 우선 쓰고, 없으면 시스템 폰트.
     static let font: NSFont = NSFont(name: "AppleMyungjo", size: 17) ?? .systemFont(ofSize: 17)
 
     /// 문단 서식: 줄 간격 1.5배, 문단 사이 10pt.
@@ -38,136 +38,291 @@ enum EditorStyle {
         return style
     }()
 
+    /// 좌우 여백.
+    static let horizontalInset: CGFloat = 48
+
+    /// 평소의 위아래 여백.
+    static let normalVerticalInset: CGFloat = 40
+
+    /// 집중 모드에서 "현재 문단 밖"의 글자 색 (본문색을 흐리게).
+    static var dimmedColor: NSColor { NSColor.textColor.withAlphaComponent(0.28) }
+
     /// 본문 전체에 적용할 기본 속성 묶음.
     static var baseAttributes: [NSAttributedString.Key: Any] {
         [
             .font: font,
             .paragraphStyle: paragraphStyle,
-            .foregroundColor: NSColor.textColor   // 다크/라이트 모드에 자동 대응하는 색
+            .foregroundColor: NSColor.textColor      // 다크/라이트 모드에 자동 대응
         ]
     }
 
-    /// 텍스트 뷰에 기본 서식을 적용한다.
-    /// - 텍스트를 프로그램으로 통째로 바꾼 직후에 호출해야 서식이 유지된다.
+    /// 텍스트 뷰에 기본 서식을 적용한다. 텍스트를 프로그램으로 통째로 바꾼 직후에 호출해야 서식이 유지된다.
     static func apply(to textView: NSTextView) {
         textView.font = font
         textView.defaultParagraphStyle = paragraphStyle
-        // typingAttributes: "앞으로 입력할 글자"에 적용될 서식.
-        textView.typingAttributes = baseAttributes
+        textView.typingAttributes = baseAttributes     // "앞으로 입력할 글자"의 서식
 
-        // 이미 들어 있는 글자에도 서식을 입힌다.
         if let storage = textView.textStorage, storage.length > 0 {
-            storage.setAttributes(baseAttributes,
-                                  range: NSRange(location: 0, length: storage.length))
+            storage.setAttributes(baseAttributes, range: NSRange(location: 0, length: storage.length))
         }
     }
 }
 
 // MARK: - SwiftUI 래퍼
 
-/// SwiftUI 안에 NSTextView 를 넣어 주는 뷰.
-/// `NSViewRepresentable` = "AppKit 뷰를 SwiftUI 뷰처럼 쓰게 해 주는" 프로토콜.
 struct EditorView: NSViewRepresentable {
 
     /// 편집 중인 본문. 부모(SwiftUI)의 상태와 양방향으로 연결된다.
     @Binding var text: String
 
-    /// 사용자가 "실제로 글을 고쳤을 때" 호출되는 콜백.
-    /// (프로그램이 텍스트를 바꿀 때는 호출되지 않는다 → 저장 상태가 잘못 '편집 중'이 되는 것을 막는다.)
-    var onEdit: () -> Void = {}
+    /// "다음 갱신 때 이 범위를 선택하고 보여 달라"는 요청. 처리하면 nil 로 되돌린다. (검색 결과 이동용)
+    @Binding var pendingSelection: NSRange?
 
-    // MARK: NSViewRepresentable 필수 구현
+    /// 집중 모드: 현재 문단만 선명하게, 나머지는 흐리게.
+    var focusMode: Bool
 
-    /// 텍스트 뷰의 이벤트를 받아 줄 중간 객체를 만든다.
+    /// 타자기 스크롤: 커서가 있는 줄을 항상 화면 세로 중앙에 유지.
+    var typewriterMode: Bool
+
+    /// 사용자가 "실제로 글을 고쳤을 때" 호출되는 콜백. (프로그램이 텍스트를 바꿀 때는 호출되지 않는다.)
+    var onEdit: () -> Void
+
+    // MARK: NSViewRepresentable
+
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
     }
 
-    /// 뷰를 "처음 한 번" 만들고 초기 설정을 하는 곳.
     func makeNSView(context: Context) -> NSScrollView {
-        // 스크롤뷰 + 텍스트뷰 한 세트를 만들어 주는 편의 함수.
         let scrollView = NSTextView.scrollableTextView()
-        guard let textView = scrollView.documentView as? NSTextView else {
-            return scrollView
-        }
+        guard let textView = scrollView.documentView as? NSTextView else { return scrollView }
+
+        // 내용을 넣기 "전에" TextKit 1 로 전환시켜 둔다. (파일 상단 설명 참고)
+        _ = textView.layoutManager
 
         textView.delegate = context.coordinator
 
         // --- 기본 동작 ---
-        textView.isRichText = false        // 서식 없는 순수 텍스트(.md/.txt 집필용)
-        textView.allowsUndo = true         // ⌘Z 실행 취소
+        textView.isRichText = false          // 서식 없는 순수 텍스트
+        textView.allowsUndo = true           // ⌘Z
         textView.isEditable = true
         textView.isSelectable = true
-        textView.usesFindBar = true        // ⌘F 찾기 바
+        textView.usesFindBar = true          // ⌘F (현재 챕터 안에서 찾기)
         textView.isIncrementalSearchingEnabled = true
 
         // --- 글쓰기에 방해되는 자동 기능 끄기 ---
-        // 따옴표·대시 자동 치환, 자동 맞춤법 수정은 한글 소설 집필에서 오히려 방해가 된다.
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticTextReplacementEnabled = false
         textView.isAutomaticSpellingCorrectionEnabled = false
-        textView.isContinuousSpellCheckingEnabled = false   // 빨간 밑줄 끄기
+        textView.isContinuousSpellCheckingEnabled = false    // 빨간 밑줄 끄기
         textView.isGrammarCheckingEnabled = false
-
-        // --- 여백 ---
-        textView.textContainerInset = NSSize(width: 48, height: 40)
 
         // --- 초기 본문 + 서식 ---
         textView.string = text
         EditorStyle.apply(to: textView)
 
+        // --- 모드 초기 적용 ---
+        let coordinator = context.coordinator
+        coordinator.lastFocusMode = focusMode
+        coordinator.lastTypewriterMode = typewriterMode
+        coordinator.updateInsets(of: textView)
+        coordinator.applyFocusDimming(to: textView)
+
         return scrollView
     }
 
-    /// SwiftUI 쪽 상태가 바뀔 때마다 호출된다.
-    /// 여기서 불필요하게 텍스트를 덮어쓰면 커서가 튀므로, "정말 다를 때만" 바꾼다.
+    /// SwiftUI 상태가 바뀔 때마다 호출된다. (타이핑 중에도 매번 호출됨 → 불필요한 작업은 하지 않도록 주의)
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        // 최신 바인딩/콜백을 Coordinator 가 쓰도록 갱신.
-        context.coordinator.parent = self
+        let coordinator = context.coordinator
+        coordinator.parent = self       // 최신 바인딩/설정을 Coordinator 가 쓰도록 갱신
 
         guard let textView = scrollView.documentView as? NSTextView else { return }
 
-        // ⚠️ 한글 조합 중이면 절대 건드리지 않는다. (조합 중 글자가 날아가는 버그 방지)
+        // ⚠️ 한글 조합 중이면 절대 건드리지 않는다.
         if textView.hasMarkedText() { return }
 
-        // 사용자가 입력하는 동안에는 textView.string == text 이므로 아래 블록은 실행되지 않는다.
-        // 챕터를 전환해서 text 가 통째로 바뀐 경우에만 실행된다.
+        // 1) 본문 교체: 챕터 전환 등으로 text 가 통째로 바뀐 경우에만 실행된다.
+        //    (사용자가 입력하는 동안에는 textView.string == text 이므로 건너뛴다.)
+        var textReplaced = false
         if textView.string != text {
             textView.string = text
             EditorStyle.apply(to: textView)
-
-            // 새 챕터에서 ⌘Z 를 눌렀을 때 이전 챕터 내용이 되살아나지 않도록 기록을 비운다.
-            textView.undoManager?.removeAllActions()
-
-            // 커서와 스크롤을 맨 앞으로.
+            textView.undoManager?.removeAllActions()   // 새 챕터에서 ⌘Z 로 이전 챕터가 되살아나지 않게
             textView.setSelectedRange(NSRange(location: 0, length: 0))
             textView.scrollToBeginningOfDocument(nil)
+            textReplaced = true
+        }
+
+        // 2) 모드 변경 반영 (바뀐 순간에만)
+        if coordinator.lastTypewriterMode != typewriterMode {
+            coordinator.lastTypewriterMode = typewriterMode
+            coordinator.updateInsets(of: textView)
+            coordinator.scrollCaretToCenter(in: textView)
+        }
+        if coordinator.lastFocusMode != focusMode || textReplaced {
+            coordinator.lastFocusMode = focusMode
+            coordinator.applyFocusDimming(to: textView)
+        }
+
+        // 3) 검색 결과로 이동 요청 처리
+        if let range = pendingSelection {
+            let length = (textView.string as NSString).length
+            if range.location <= length {
+                let clamped = NSRange(location: range.location,
+                                      length: min(range.length, length - range.location))
+                textView.setSelectedRange(clamped)
+                textView.scrollRangeToVisible(clamped)
+                textView.showFindIndicator(for: clamped)     // 잠깐 반짝여서 위치를 알려 줌
+            }
+            // 뷰 갱신 도중에 상태를 바꾸면 경고가 나므로, 다음 런루프에서 요청을 비운다.
+            DispatchQueue.main.async { self.pendingSelection = nil }
         }
     }
 
     // MARK: Coordinator (NSTextViewDelegate)
 
-    /// NSTextView 의 이벤트를 받아 SwiftUI 상태로 전달하는 객체.
     final class Coordinator: NSObject, NSTextViewDelegate {
 
         var parent: EditorView
+
+        /// 마지막으로 반영한 모드 값. (바뀐 순간만 감지하기 위해 기억해 둔다.)
+        var lastFocusMode = false
+        var lastTypewriterMode = false
+
+        /// 집중 모드의 흐림 효과가 현재 적용된 상태인가.
+        private var dimmingActive = false
 
         init(_ parent: EditorView) {
             self.parent = parent
         }
 
+        // MARK: 입력 이벤트
+
         /// 사용자가 글자를 입력/삭제/붙여넣기 할 때마다 호출된다.
-        /// (프로그램이 `textView.string = ...` 으로 바꿀 때는 호출되지 않는다.)
         func textDidChange(_ notification: Notification) {
             guard let textView = notification.object as? NSTextView else { return }
 
-            // ⚠️ 한글 조합 중에는 동기화하지 않는다.
-            // 조합이 끝나고 글자가 확정되면 이 메서드가 다시 호출되므로 값은 곧 따라잡는다.
+            // ⚠️ 한글 조합 중에는 동기화하지 않는다. 글자가 확정되면 이 메서드가 다시 호출된다.
             if textView.hasMarkedText() { return }
 
             parent.text = textView.string
             parent.onEdit()
+        }
+
+        /// 커서/선택이 움직일 때마다 호출된다. (타이핑으로 커서가 움직일 때도 포함)
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let textView = notification.object as? NSTextView else { return }
+            if textView.hasMarkedText() { return }
+
+            applyFocusDimming(to: textView)
+
+            // 마우스로 클릭/드래그할 때는 화면이 갑자기 움직이지 않도록 건너뛴다.
+            if !isMouseDriven() {
+                scrollCaretToCenter(in: textView)
+            }
+        }
+
+        private func isMouseDriven() -> Bool {
+            guard let type = NSApp.currentEvent?.type else { return false }
+            return type == .leftMouseDown || type == .leftMouseUp || type == .leftMouseDragged
+        }
+
+        // MARK: 여백
+
+        /// 타자기 모드에서는 위아래 여백을 화면 절반 높이로 키운다.
+        /// → 첫 줄과 마지막 줄도 화면 가운데까지 올 수 있다.
+        func updateInsets(of textView: NSTextView) {
+            guard let scroll = textView.enclosingScrollView else { return }
+
+            let vertical: CGFloat = parent.typewriterMode
+                ? max(EditorStyle.normalVerticalInset, scroll.contentView.bounds.height / 2)
+                : EditorStyle.normalVerticalInset
+
+            if textView.textContainerInset.height != vertical {
+                textView.textContainerInset = NSSize(width: EditorStyle.horizontalInset, height: vertical)
+            }
+        }
+
+        // MARK: 집중 모드
+
+        /// 커서가 있는 문단만 선명하게, 나머지는 흐리게 보이도록 "임시 속성"을 입힌다.
+        /// 임시 속성(temporary attribute)은 화면 표시에만 쓰이고 본문 데이터·저장 파일·실행 취소에 영향이 없다.
+        func applyFocusDimming(to textView: NSTextView) {
+            guard let layoutManager = textView.layoutManager else { return }
+            let length = (textView.string as NSString).length
+            let fullRange = NSRange(location: 0, length: length)
+
+            // 집중 모드가 꺼졌으면: 이전에 입힌 흐림만 걷어내고 끝.
+            guard parent.focusMode, length > 0 else {
+                if dimmingActive {
+                    layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: fullRange)
+                    dimmingActive = false
+                }
+                return
+            }
+
+            // 1) 이전 흐림 제거
+            layoutManager.removeTemporaryAttribute(.foregroundColor, forCharacterRange: fullRange)
+
+            // 2) 커서가 있는 문단 범위 계산 (문단 = 줄바꿈으로 구분되는 덩어리)
+            let ns = textView.string as NSString
+            let caret = min(textView.selectedRange().location, length)
+            let paragraph = ns.paragraphRange(for: NSRange(location: caret, length: 0))
+
+            // 3) 문단 앞과 뒤를 흐리게
+            let dim = EditorStyle.dimmedColor
+            if paragraph.location > 0 {
+                layoutManager.addTemporaryAttribute(.foregroundColor, value: dim,
+                                                    forCharacterRange: NSRange(location: 0, length: paragraph.location))
+            }
+            let end = NSMaxRange(paragraph)
+            if end < length {
+                layoutManager.addTemporaryAttribute(.foregroundColor, value: dim,
+                                                    forCharacterRange: NSRange(location: end, length: length - end))
+            }
+            dimmingActive = true
+        }
+
+        // MARK: 타자기 스크롤
+
+        /// 커서가 있는 줄이 화면 세로 중앙에 오도록 스크롤한다.
+        func scrollCaretToCenter(in textView: NSTextView) {
+            guard parent.typewriterMode,
+                  let layoutManager = textView.layoutManager,
+                  let scroll = textView.enclosingScrollView else { return }
+
+            updateInsets(of: textView)
+
+            let length = (textView.string as NSString).length
+            guard length > 0 else { return }
+
+            let caret = min(textView.selectedRange().location, length)
+
+            // 커서가 있는 줄의 사각형(텍스트 컨테이너 좌표)을 구한다.
+            var lineRect: NSRect
+            if caret >= length, layoutManager.extraLineFragmentRect.height > 0 {
+                // 글이 줄바꿈으로 끝나 새 빈 줄에 커서가 있는 경우
+                lineRect = layoutManager.extraLineFragmentRect
+            } else {
+                let charIndex = min(caret, length - 1)
+                let glyphIndex = layoutManager.glyphIndexForCharacter(at: charIndex)
+                lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+            }
+
+            // 텍스트 컨테이너 좌표 → 텍스트 뷰 좌표 (위쪽 여백만큼 아래로)
+            let caretMidY = lineRect.midY + textView.textContainerOrigin.y
+
+            let clip = scroll.contentView
+            let targetY = caretMidY - clip.bounds.height / 2
+            let maxY = max(0, textView.frame.height - clip.bounds.height)
+            let newY = min(max(0, targetY), maxY)
+
+            // 1pt 이하의 미세한 차이로는 움직이지 않는다. (떨림 방지)
+            if abs(clip.bounds.origin.y - newY) > 1 {
+                clip.setBoundsOrigin(NSPoint(x: clip.bounds.origin.x, y: newY))
+                scroll.reflectScrolledClipView(clip)
+            }
         }
     }
 }
