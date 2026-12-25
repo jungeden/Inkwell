@@ -114,9 +114,8 @@ struct SearchPanel: View {
 
                         // 앞 문맥 + (강조된 일치 부분) + 뒤 문맥
                         // 길이 0 일치는 보여 줄 글자가 없으므로 "▏" 로 위치만 표시한다.
-                        (Text(hit.before)
-                         + Text(hit.isEmptyMatch ? "▏" : hit.match).bold().foregroundColor(.accentColor)
-                         + Text(hit.after))
+                        // (macOS 26 에서 Text + Text 가 deprecated 되어 문자열 보간으로 합친다.)
+                        Text("\(Text(hit.before))\(Text(hit.isEmptyMatch ? "▏" : hit.match).bold().foregroundColor(.accentColor))\(Text(hit.after))")
                             .font(.callout)
                             .lineLimit(2)
 

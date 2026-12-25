@@ -181,7 +181,7 @@ struct WorkspaceView: View {
                            focusMode: focusMode,
                            typewriterMode: typewriterMode,
                            onEdit: { session.textEdited() },
-                           characters: (session.document?.characters ?? []).map(CharacterSpec.init),
+                           characters: (session.document?.characters ?? []).map { CharacterSpec($0) },
                            highlightEnabled: highlightCharacters,
                            onSelection: { session.currentSelection = $0 },
                            onCaretCharacter: { session.caretMoved(onto: $0) },
