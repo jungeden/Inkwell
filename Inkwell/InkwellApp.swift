@@ -4,7 +4,7 @@
 //
 //  앱의 시작점(@main). 창 그룹, 메뉴 명령, 앱 수명주기 설정을 담당한다.
 //
-//  구조 (2단계)
+//  구조 (2단계~3단계)
 //   - 전역 데이터 관리자는 없다. 창마다 EditorSession 이 따로 만들어지고(WindowRoot),
 //     같은 프로젝트는 ProjectRegistry 를 통해 하나의 ProjectDocument 를 공유한다.
 //   - 메뉴 명령은 "지금 포커스된 창의 세션"(@FocusedObject)에게 전달된다.
@@ -42,6 +42,7 @@ struct InkwellCommands: Commands {
     // 집중 모드 / 타자기 스크롤은 모든 창이 공유하는 앱 설정이다.
     @AppStorage("inkwell.focusMode") private var focusMode = false
     @AppStorage("inkwell.typewriterMode") private var typewriterMode = false
+    @AppStorage("inkwell.highlightCharacters") private var highlightCharacters = true
 
     var body: some Commands {
 
@@ -85,6 +86,23 @@ struct InkwellCommands: Commands {
             Toggle("타자기 스크롤", isOn: $typewriterMode)
                 .keyboardShortcut("t", modifiers: [.command, .shift])
 
+            Toggle("인물 이름 하이라이트", isOn: $highlightCharacters)
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+
+            Divider()
+
+            Button("인물 · 설정 노트") {
+                session?.toggleSidePanel(.story)
+            }
+            .keyboardShortcut("j", modifiers: [.command, .shift])
+            .disabled(session?.document == nil)
+
+            Button("선택한 글을 인물로 추가") {
+                session?.addCharacterFromSelection()
+            }
+            .keyboardShortcut("j", modifiers: [.command, .option])
+            .disabled(session?.document == nil)
+
             Divider()
 
             Button("프로젝트 전체 검색 / 바꾸기") {
@@ -97,6 +115,17 @@ struct InkwellCommands: Commands {
                 session?.toggleSidePanel(.history)
             }
             .keyboardShortcut("y", modifiers: [.command, .shift])
+            .disabled(session?.document == nil)
+
+            Divider()
+
+            // 메모 앱으로 보내기 (단축키는 다른 앱과 겹치기 쉬워 일부러 비워 두었다.)
+            Menu("메모 앱으로 보내기") {
+                Button("현재 챕터") { session?.sendToNotes(.currentChapter) }
+                Button("선택한 글") { session?.sendToNotes(.selection) }
+                Divider()
+                Button("공유 시트로 보내기…") { session?.shareViaPicker() }
+            }
             .disabled(session?.document == nil)
 
             Divider()

@@ -4,7 +4,7 @@
 //
 //  에디터 아래 상태바.
 //   [현재 챕터: 공백 포함 / 공백 제외 / 원고지]  |  [전체]  |  [오늘 목표 진행 바 · 연속 달성]
-//   ........................................  [집중] [타자기]  [저장 상태]
+//   [커서 아래 인물 칩] ......................  [인물] [집중] [타자기]  [저장 상태]
 //
 
 import SwiftUI
@@ -15,6 +15,7 @@ struct StatusBarView: View {
 
     @AppStorage("inkwell.focusMode") private var focusMode = false
     @AppStorage("inkwell.typewriterMode") private var typewriterMode = false
+    @AppStorage("inkwell.highlightCharacters") private var highlightCharacters = true
 
     var body: some View {
         HStack(spacing: 16) {
@@ -37,9 +38,33 @@ struct StatusBarView: View {
                 goalProgress(doc)
             }
 
+            // --- 커서가 인물 이름 위에 있으면 그 인물 칩 (누르면 인물 패널이 열린다) ---
+            if let id = session.caretCharacterID,
+               let character = session.document?.characters.first(where: { $0.id == id }) {
+                Button { session.openStory(characterID: id) } label: {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(CharacterPalette.swatch(character.colorIndex))
+                            .frame(width: 8, height: 8)
+                        Text(character.name)
+                        if let n = session.mentionCounts[id] {
+                            Text("· \(n)회").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("인물 정보 보기")
+            }
+
             Spacer()
 
             // --- 모드 토글 ---
+            Toggle("인물", isOn: $highlightCharacters)
+                .toggleStyle(.button)
+                .controlSize(.small)
+                .help("인물 이름 하이라이트 (⇧⌘H)")
+
             Toggle("집중", isOn: $focusMode)
                 .toggleStyle(.button)
                 .controlSize(.small)

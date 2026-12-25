@@ -59,6 +59,13 @@ final class ProjectDocument: ObservableObject {
     /// 일별 집필 기록.
     @Published private(set) var stats = StatsFile()
 
+    /// 등장인물 (characters.json). 저장·수정 로직은 ProjectDocument+Story.swift 에 있다.
+    /// 다른 파일의 확장에서 값을 바꿀 수 있도록 private(set) 을 붙이지 않았다. (화면은 읽기만 한다.)
+    @Published var characters: [StoryCharacter] = []
+
+    /// 설정 노트 목록 (notes.json).
+    @Published var settingNotes: [SettingNote] = []
+
     let fm = FileManager.default
 
     /// stats.json 에 아직 쓰지 않은 변경이 있는가.
@@ -131,6 +138,9 @@ final class ProjectDocument: ObservableObject {
            let decoded = try? JSONDecoder().decode(StatsFile.self, from: data) {
             self.stats = decoded
         }
+
+        // 등장인물·설정 노트 불러오기 (ProjectDocument+Story.swift)
+        loadStory()
 
         refreshAllChapterCounts()
         ensureTodayRecord()

@@ -171,13 +171,95 @@ struct StatsFile: Codable {
     var days: [String: DayRecord] = [:]
 }
 
-// MARK: - 등장인물 (3단계용 — 지금은 모델만 정의)
+// MARK: - 등장인물 (3단계)
 
-/// 등장인물 한 명.
+/// 등장인물 한 명. `characters.json` 에 저장된다.
 /// Swift 표준 라이브러리에 `Character`(글자 하나) 타입이 이미 있어서 `StoryCharacter` 라고 부른다.
 struct StoryCharacter: Codable, Identifiable, Hashable {
-    var id: UUID = UUID()
+
+    var id: UUID
+
+    /// 대표 이름.
     var name: String
-    var aliases: [String] = []
-    var note: String = ""
+
+    /// 별칭·호칭·애칭. 본문에서 같은 인물로 취급할 표현들 (예: "세진이", "공작님").
+    var aliases: [String]
+
+    /// 자유 메모(외모, 성격, 관계 등).
+    var note: String
+
+    /// 하이라이트 색 번호. CharacterPalette.colors 의 인덱스.
+    var colorIndex: Int
+
+    /// 본문에서 이 인물의 이름을 하이라이트할지.
+    var highlight: Bool
+
+    /// 한 글자짜리 이름·별칭도 찾을지. 기본은 꺼짐 — 한 글자는 일반 단어에 너무 많이 걸린다(오탐).
+    var allowShortTerms: Bool
+
+    init(name: String,
+         aliases: [String] = [],
+         note: String = "",
+         colorIndex: Int = 0,
+         highlight: Bool = true,
+         allowShortTerms: Bool = false) {
+        self.id = UUID()
+        self.name = name
+        self.aliases = aliases
+        self.note = note
+        self.colorIndex = colorIndex
+        self.highlight = highlight
+        self.allowShortTerms = allowShortTerms
+    }
+
+    // 나중에 필드를 추가해도 옛 characters.json 을 읽을 수 있도록 decodeIfPresent + 기본값을 쓴다.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        self.aliases = try c.decodeIfPresent([String].self, forKey: .aliases) ?? []
+        self.note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
+        self.colorIndex = try c.decodeIfPresent(Int.self, forKey: .colorIndex) ?? 0
+        self.highlight = try c.decodeIfPresent(Bool.self, forKey: .highlight) ?? true
+        self.allowShortTerms = try c.decodeIfPresent(Bool.self, forKey: .allowShortTerms) ?? false
+    }
+
+    /// 이름 + 별칭을 합친 검색어 목록 (공백 제거, 빈 값·중복 제외).
+    var allTerms: [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for raw in [name] + aliases {
+            let term = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !term.isEmpty, seen.insert(term).inserted { result.append(term) }
+        }
+        return result
+    }
+}
+
+/// characters.json 의 전체 구조. 최상위를 배열이 아니라 객체로 감싸 두어 나중에 필드를 추가할 수 있게 한다.
+struct CharactersFile: Codable {
+    var schemaVersion: Int = 1
+    var characters: [StoryCharacter] = []
+}
+
+// MARK: - 설정 노트 (3단계)
+
+/// 세계관·연표·용어집 같은 자유 메모 하나. 본문은 `notes/<UUID>.md`, 제목만 `notes.json` 에 둔다.
+struct SettingNote: Codable, Identifiable, Hashable {
+    var id: UUID
+    var title: String
+    var fileName: String
+
+    init(title: String) {
+        let newID = UUID()
+        self.id = newID
+        self.title = title
+        self.fileName = "\(newID.uuidString).md"
+    }
+}
+
+/// notes.json 의 전체 구조.
+struct NotesIndexFile: Codable {
+    var schemaVersion: Int = 1
+    var notes: [SettingNote] = []
 }

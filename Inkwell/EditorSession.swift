@@ -41,8 +41,35 @@ final class EditorSession: ObservableObject {
     /// nil 이 아니면 오류 알림창이 뜬다.
     @Published var errorMessage: String?
 
-    /// 오른쪽에 열린 패널 (검색 / 이전 버전).
+    /// 오른쪽에 열린 패널 (검색 / 이전 버전 / 인물·설정).
     @Published var sidePanel: SidePanel?
+
+    /// 알림창에 띄울 "성공/안내" 메시지. (오류는 errorMessage)
+    @Published var infoMessage: String?
+
+    // --- 인물·설정 패널 상태 ---
+    @Published var storyTab: StoryTab = .characters
+    @Published var selectedCharacterID: UUID?
+    @Published var selectedNoteID: UUID?
+
+    /// 지금 커서가 놓인 인물 이름의 주인. 커서가 인물 이름 위에 있지 않으면 nil. (상태바 칩에 표시)
+    @Published private(set) var caretCharacterID: UUID?
+
+    /// 현재 챕터에서 인물별로 몇 번 언급됐는지. (에디터가 하이라이트를 계산할 때마다 갱신)
+    @Published private(set) var mentionCounts: [UUID: Int] = [:]
+
+    // --- 프로젝트 검색 상태 (패널을 닫았다 열어도 유지) ---
+    @Published var searchQuery = ""
+    @Published var searchReplacement = ""
+    @Published var searchIgnoreCase = true
+    @Published var searchUseRegex = false
+    @Published var searchResult = SearchResult.empty
+    @Published var searchHasSearched = false
+    @Published var searchInfo: String?
+
+    /// 에디터의 현재 선택 범위. 화면을 다시 그릴 필요가 없으므로 @Published 가 아니다.
+    /// ("선택한 글을 인물로 추가", "선택한 글을 메모로 보내기"에서 읽는다.)
+    var currentSelection = NSRange(location: 0, length: 0)
 
     /// 프로젝트 설정 시트 / 새 권 만들기 알림창 표시 여부.
     @Published var showSettings = false
@@ -60,6 +87,22 @@ final class EditorSession: ObservableObject {
     enum SidePanel {
         case search
         case history
+        case story
+    }
+
+    enum StoryTab {
+        case characters
+        case notes
+    }
+
+    /// 메모 앱으로 보낼 대상.
+    enum NotesTarget {
+        case currentChapter
+        case selection
+        case chapter(UUID)
+        case volume(UUID)
+        case character(UUID)
+        case settingNote(UUID)
     }
 
     // MARK: - 내부 상태
@@ -240,6 +283,7 @@ final class EditorSession: ObservableObject {
             loadedChapterID = id
             currentStats = TextStats(content)
             saveState = .saved
+            resetCaretState()
         } catch {
             clearEditor()
             errorMessage = "챕터를 읽을 수 없습니다.\n\(error.localizedDescription)"
@@ -263,6 +307,14 @@ final class EditorSession: ObservableObject {
         text = ""
         currentStats = .empty
         saveState = .saved
+        resetCaretState()
+    }
+
+    /// 챕터가 바뀔 때 이전 챕터의 커서/언급 횟수 정보를 비운다.
+    private func resetCaretState() {
+        currentSelection = NSRange(location: 0, length: 0)
+        if caretCharacterID != nil { caretCharacterID = nil }
+        if !mentionCounts.isEmpty { mentionCounts = [:] }
     }
 
     /// 디스크의 내용으로 현재 챕터를 다시 읽는다. (전체 바꾸기 직후 ProjectDocument 가 호출)
@@ -467,5 +519,234 @@ final class EditorSession: ObservableObject {
             text = old
             textEdited()          // 통계 갱신 + 자동 저장 예약
         }
+    }
+
+    // MARK: - 프로젝트 검색 / 바꾸기 (정규식 지원)
+
+    /// 현재 입력값으로 검색기를 만든다. (패널이 문법 오류를 실시간으로 보여 줄 때도 쓴다.)
+    func currentMatcher() -> TextMatcher {
+        TextMatcher(pattern: searchQuery, ignoreCase: searchIgnoreCase, useRegex: searchUseRegex)
+    }
+
+    func runSearch() {
+        guard let doc = document else { return }
+        let matcher = currentMatcher()
+        searchInfo = nil
+        guard matcher.isReady else {
+            searchResult = .empty
+            searchHasSearched = false
+            return
+        }
+        searchResult = doc.search(matcher: matcher, replacement: searchReplacement)
+        searchHasSearched = true
+    }
+
+    func runReplaceAll() {
+        guard let doc = document else { return }
+        let matcher = currentMatcher()
+        guard matcher.isReady else { return }
+        do {
+            let outcome = try doc.replaceAll(matcher: matcher, replacement: searchReplacement)
+            searchResult = .empty
+            searchHasSearched = false
+            searchInfo = "\(outcome.replacements.formatted())곳을 바꿨습니다. (\(outcome.chapters)개 챕터)"
+        } catch {
+            errorMessage = "바꾸기 중 오류가 발생했습니다.\n\(error.localizedDescription)"
+        }
+    }
+
+    /// 인물의 이름·별칭을 한꺼번에 찾는 정규식(`이름1|별칭1|...`)을 만들어 검색 패널에서 바로 검색한다.
+    func findInProject(characterID: UUID) {
+        guard let doc = document,
+              let character = doc.characters.first(where: { $0.id == characterID }) else { return }
+
+        // 정규식 특수문자가 이름에 들어 있어도 안전하도록 각 검색어를 이스케이프한다.
+        searchQuery = character.allTerms
+            .map { NSRegularExpression.escapedPattern(for: $0) }
+            .joined(separator: "|")
+        searchReplacement = ""
+        searchUseRegex = true
+        searchIgnoreCase = true
+        sidePanel = .search
+        runSearch()
+    }
+
+    // MARK: - 인물 / 설정 노트
+
+    /// 인물·설정 패널을 열고(이미 열려 있으면 그대로 두고) 특정 인물을 고른다.
+    func openStory(characterID: UUID?) {
+        sidePanel = .story
+        storyTab = .characters
+        if let characterID { selectedCharacterID = characterID }
+    }
+
+    /// EditorView 가 "커서가 인물 이름 위로 옮겨졌다/벗어났다"고 알려 줄 때 호출한다.
+    func caretMoved(onto characterID: UUID?) {
+        if caretCharacterID != characterID { caretCharacterID = characterID }
+
+        // 인물 패널이 열려 있으면 그 인물의 메모를 바로 보여 준다. (이름을 눌러 보면 설정이 뜨는 기능)
+        if let characterID, sidePanel == .story, storyTab == .characters,
+           selectedCharacterID != characterID {
+            selectedCharacterID = characterID
+        }
+    }
+
+    func updateMentionCounts(_ counts: [UUID: Int]) {
+        if mentionCounts != counts { mentionCounts = counts }
+    }
+
+    /// 에디터에서 선택한 글을 새 인물로 등록한다. 이미 같은 이름/별칭의 인물이 있으면 그 인물을 고른다.
+    func addCharacterFromSelection() {
+        guard let doc = document else { return }
+
+        let ns = text as NSString
+        let range = NSIntersectionRange(currentSelection, NSRange(location: 0, length: ns.length))
+        let picked = ns.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !picked.isEmpty, !picked.contains("\n"), picked.count <= 20 else {
+            errorMessage = "인물로 추가할 이름을 본문에서 먼저 선택하세요. (한 줄, 20자 이내)"
+            return
+        }
+
+        if let existing = doc.character(matchingTerm: picked) {
+            openStory(characterID: existing.id)
+            return
+        }
+
+        run {
+            let id = try doc.addCharacter(name: picked)
+            openStory(characterID: id)
+        }
+    }
+
+    func addCharacter() {
+        guard let doc = document else { return }
+        run {
+            let id = try doc.addCharacter(name: "새 인물")
+            selectedCharacterID = id
+        }
+    }
+
+    func updateCharacter(_ character: StoryCharacter) {
+        guard let doc = document else { return }
+        run { try doc.updateCharacter(character) }
+    }
+
+    func deleteCharacter(_ id: UUID) {
+        guard let doc = document else { return }
+        run {
+            try doc.deleteCharacter(id)
+            if selectedCharacterID == id { selectedCharacterID = nil }
+            if caretCharacterID == id { caretCharacterID = nil }
+        }
+    }
+
+    func addNote() {
+        guard let doc = document else { return }
+        run {
+            let id = try doc.addNote(title: "새 노트")
+            selectedNoteID = id
+        }
+    }
+
+    func saveNote(_ id: UUID, title: String, body: String) {
+        guard let doc = document else { return }
+        run { try doc.updateNote(id, title: title, body: body) }
+    }
+
+    func deleteNote(_ id: UUID) {
+        guard let doc = document else { return }
+        run {
+            try doc.deleteNote(id)
+            if selectedNoteID == id { selectedNoteID = nil }
+        }
+    }
+
+    // MARK: - 메모 앱으로 보내기
+
+    /// 대상을 "메모 한 장 이상"으로 만들어 메모 앱에 보낸다. 끝나면 알림창으로 결과를 알린다.
+    func sendToNotes(_ target: NotesTarget) {
+        guard let doc = document else { return }
+
+        // 디스크의 최신 내용을 읽기 전에 열려 있는 창들의 미저장 내용을 저장해 둔다.
+        doc.flushAllSessions()
+
+        var payloads: [NotePayload] = []
+        let project = doc.meta.title
+
+        func chapterPayload(_ chapter: ChapterMeta, volumeTitle: String) -> NotePayload {
+            let body = (try? doc.readChapter(chapter)) ?? ""
+            let prefix = volumeTitle.isEmpty ? project : "\(project) \(volumeTitle)"
+            return NotePayload(title: "\(prefix) — \(chapter.title)", body: body)
+        }
+
+        switch target {
+        case .currentChapter:
+            guard let id = selectedChapterID, let chapter = doc.chapter(id) else {
+                errorMessage = "보낼 챕터가 없습니다."
+                return
+            }
+            payloads = [chapterPayload(chapter, volumeTitle: doc.volume(containing: id)?.title ?? "")]
+
+        case .selection:
+            let ns = text as NSString
+            let range = NSIntersectionRange(currentSelection, NSRange(location: 0, length: ns.length))
+            guard range.length > 0 else {
+                errorMessage = "메모로 보낼 글을 본문에서 먼저 선택하세요."
+                return
+            }
+            let chapterTitle = selectedChapterID.flatMap { doc.chapter($0)?.title } ?? ""
+            payloads = [NotePayload(title: "\(project) — \(chapterTitle) 발췌",
+                                    body: ns.substring(with: range))]
+
+        case .chapter(let id):
+            guard let chapter = doc.chapter(id) else { return }
+            payloads = [chapterPayload(chapter, volumeTitle: doc.volume(containing: id)?.title ?? "")]
+
+        case .volume(let id):
+            guard let volume = doc.meta.volumes.first(where: { $0.id == id }) else { return }
+            payloads = volume.chapters.map { chapterPayload($0, volumeTitle: volume.title) }
+
+        case .character(let id):
+            guard let c = doc.characters.first(where: { $0.id == id }) else { return }
+            var lines = ["이름: \(c.name)"]
+            if !c.aliases.isEmpty { lines.append("별칭: \(c.aliases.joined(separator: ", "))") }
+            lines.append("")
+            lines.append(c.note)
+            payloads = [NotePayload(title: "인물: \(c.name)", body: lines.joined(separator: "\n"))]
+
+        case .settingNote(let id):
+            guard let note = doc.settingNotes.first(where: { $0.id == id }) else { return }
+            payloads = [NotePayload(title: "설정: \(note.title)", body: doc.readNote(note))]
+        }
+
+        // osascript 실행은 오래 걸릴 수 있으므로 비동기로 기다린다. (그동안 화면은 멈추지 않는다.)
+        Task { @MainActor [weak self] in
+            do {
+                let count = try await NotesExporter.send(payloads)
+                self?.infoMessage = "메모 앱의 '\(NotesExporter.folderName)' 폴더에 메모 \(count)개를 만들었습니다."
+            } catch {
+                self?.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    /// 메모 앱 자동 연동이 안 될 때의 대안: macOS 공유 시트를 띄워 "메모"를 직접 고른다.
+    /// 선택한 글이 있으면 그 글을, 없으면 현재 챕터 전체를 공유한다.
+    func shareViaPicker() {
+        guard let contentView = window?.contentView else { return }
+
+        let ns = text as NSString
+        let range = NSIntersectionRange(currentSelection, NSRange(location: 0, length: ns.length))
+        let content = range.length > 0 ? ns.substring(with: range) : text
+        guard !content.isEmpty else {
+            errorMessage = "공유할 내용이 없습니다."
+            return
+        }
+
+        let picker = NSSharingServicePicker(items: [content])
+        // 창 왼쪽 위 근처에 말풍선처럼 띄운다.
+        let anchor = NSRect(x: contentView.bounds.midX, y: contentView.bounds.maxY - 1, width: 1, height: 1)
+        picker.show(relativeTo: anchor, of: contentView, preferredEdge: .minY)
     }
 }

@@ -2,7 +2,8 @@
 //  EditorView.swift
 //  Inkwell
 //
-//  AppKit 의 NSTextView 를 SwiftUI 에서 쓸 수 있게 감싼 에디터. (2단계: 집중 모드 / 타자기 스크롤 추가)
+//  AppKit 의 NSTextView 를 SwiftUI 에서 쓸 수 있게 감싼 에디터.
+//  (2단계: 집중 모드 / 타자기 스크롤,  3단계: 등장인물 이름 하이라이트 / 커서 아래 인물 감지)
 //
 //  왜 SwiftUI 의 TextEditor 를 안 쓰나?
 //   줄 간격, 맞춤법 자동수정 끄기, 찾기 바(⌘F), 커서/선택 제어, 부분 서식(집중 모드)처럼
@@ -15,6 +16,7 @@
 //
 //  TextKit 1 사용
 //   집중 모드(임시 속성)와 타자기 스크롤(줄 위치 계산)은 NSLayoutManager(TextKit 1)의 API 를 쓴다.
+//   인물 하이라이트도 같은 "임시 속성"(.backgroundColor)이다. 집중 모드는 .foregroundColor 를 쓰므로 서로 간섭하지 않는다.
 //   macOS 13+ 의 NSTextView 는 기본이 TextKit 2 이므로, 만들 때 `textView.layoutManager` 에
 //   한 번 접근해서 TextKit 1 호환 모드로 전환시킨다. (콘솔에 안내 로그가 한 줄 찍힐 수 있다.)
 //
@@ -87,6 +89,23 @@ struct EditorView: NSViewRepresentable {
     /// 사용자가 "실제로 글을 고쳤을 때" 호출되는 콜백. (프로그램이 텍스트를 바꿀 때는 호출되지 않는다.)
     var onEdit: () -> Void
 
+    // --- 3단계: 등장인물 ---
+
+    /// 하이라이트/감지 대상 인물들. (이름·별칭·색만 뽑은 값)
+    var characters: [CharacterSpec]
+
+    /// 인물 이름 하이라이트 켜기/끄기. (꺼도 커서 아래 인물 감지와 언급 횟수 계산은 계속한다.)
+    var highlightEnabled: Bool
+
+    /// 선택 범위가 바뀔 때마다 호출. (선택한 글을 인물로 추가 / 메모로 보내기용)
+    var onSelection: (NSRange) -> Void
+
+    /// 커서가 인물 이름 위로 갔거나(id) 벗어났을 때(nil) 호출.
+    var onCaretCharacter: (UUID?) -> Void
+
+    /// 현재 챕터의 인물별 언급 횟수가 계산될 때마다 호출.
+    var onMentionCounts: ([UUID: Int]) -> Void
+
     // MARK: NSViewRepresentable
 
     func makeCoordinator() -> Coordinator {
@@ -124,10 +143,14 @@ struct EditorView: NSViewRepresentable {
 
         // --- 모드 초기 적용 ---
         let coordinator = context.coordinator
+        coordinator.textView = textView
         coordinator.lastFocusMode = focusMode
         coordinator.lastTypewriterMode = typewriterMode
+        coordinator.lastSpecs = characters
+        coordinator.lastHighlightEnabled = highlightEnabled
         coordinator.updateInsets(of: textView)
         coordinator.applyFocusDimming(to: textView)
+        coordinator.scheduleHighlight(delayMilliseconds: 50)
 
         return scrollView
     }
@@ -165,6 +188,22 @@ struct EditorView: NSViewRepresentable {
             coordinator.applyFocusDimming(to: textView)
         }
 
+        // 2.5) 인물 하이라이트: 본문이 바뀌었거나, 인물 정보/켜짐 상태가 바뀐 "그 순간"에만 다시 계산한다.
+        let specsChanged = coordinator.lastSpecs != characters
+        let highlightToggled = coordinator.lastHighlightEnabled != highlightEnabled
+        if textReplaced {
+            // 세션은 챕터가 바뀔 때 커서/언급 횟수를 비운다. 같은 값이 나와도 다시 보고되도록 기억을 지운다.
+            coordinator.lastCaretCharacter = nil
+            coordinator.lastCounts = [:]
+        }
+        if textReplaced || specsChanged || highlightToggled {
+            coordinator.lastSpecs = characters
+            coordinator.lastHighlightEnabled = highlightEnabled
+            // 스위치를 누른 건 즉시, 인물 편집(타이핑)은 잠깐 모았다가, 챕터 전환은 거의 바로.
+            let delay = highlightToggled ? 0 : (textReplaced ? 30 : 350)
+            coordinator.scheduleHighlight(delayMilliseconds: delay)
+        }
+
         // 3) 검색 결과로 이동 요청 처리
         if let range = pendingSelection {
             let length = (textView.string as NSString).length
@@ -173,7 +212,8 @@ struct EditorView: NSViewRepresentable {
                                       length: min(range.length, length - range.location))
                 textView.setSelectedRange(clamped)
                 textView.scrollRangeToVisible(clamped)
-                textView.showFindIndicator(for: clamped)     // 잠깐 반짝여서 위치를 알려 줌
+                // 잠깐 반짝여서 위치를 알려 줌. (길이 0 일치는 반짝일 글자가 없으므로 생략)
+                if clamped.length > 0 { textView.showFindIndicator(for: clamped) }
             }
             // 뷰 갱신 도중에 상태를 바꾸면 경고가 나므로, 다음 런루프에서 요청을 비운다.
             DispatchQueue.main.async { self.pendingSelection = nil }
@@ -193,6 +233,16 @@ struct EditorView: NSViewRepresentable {
         /// 집중 모드의 흐림 효과가 현재 적용된 상태인가.
         private var dimmingActive = false
 
+        // --- 인물 하이라이트 상태 ---
+        weak var textView: NSTextView?
+        var lastSpecs: [CharacterSpec] = []
+        var lastHighlightEnabled = true
+        private var highlightTask: Task<Void, Never>?
+        private var highlightApplied = false
+        private var matches: [CharacterMatch] = []
+        var lastCaretCharacter: UUID?      // 마지막으로 보고한 값 (챕터가 바뀌면 비워서 다시 보고하게 한다)
+        var lastCounts: [UUID: Int] = [:]
+
         init(_ parent: EditorView) {
             self.parent = parent
         }
@@ -208,6 +258,7 @@ struct EditorView: NSViewRepresentable {
 
             parent.text = textView.string
             parent.onEdit()
+            scheduleHighlight(delayMilliseconds: 350)
         }
 
         /// 커서/선택이 움직일 때마다 호출된다. (타이핑으로 커서가 움직일 때도 포함)
@@ -216,6 +267,10 @@ struct EditorView: NSViewRepresentable {
             if textView.hasMarkedText() { return }
 
             applyFocusDimming(to: textView)
+
+            // 인물 기능: 선택 범위를 알려 주고, 커서가 인물 이름 위인지 확인한다.
+            parent.onSelection(textView.selectedRange())
+            updateCaretCharacter(in: textView)
 
             // 마우스로 클릭/드래그할 때는 화면이 갑자기 움직이지 않도록 건너뛴다.
             if !isMouseDriven() {
@@ -226,6 +281,83 @@ struct EditorView: NSViewRepresentable {
         private func isMouseDriven() -> Bool {
             guard let type = NSApp.currentEvent?.type else { return false }
             return type == .leftMouseDown || type == .leftMouseUp || type == .leftMouseDragged
+        }
+
+        // MARK: 인물 하이라이트
+
+        /// 입력이 잠깐 멈추면 하이라이트를 다시 계산하도록 예약한다. (새 예약이 오면 이전 예약은 취소 = 디바운스)
+        func scheduleHighlight(delayMilliseconds: Int) {
+            highlightTask?.cancel()
+            highlightTask = Task { @MainActor [weak self] in
+                if delayMilliseconds > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(delayMilliseconds) * 1_000_000)
+                }
+                guard !Task.isCancelled else { return }
+                self?.performHighlight()
+            }
+        }
+
+        /// 인물 이름을 찾아 임시 배경색을 입히고, 언급 횟수와 커서 아래 인물을 갱신한다.
+        func performHighlight() {
+            guard let textView, let layoutManager = textView.layoutManager else { return }
+
+            // ⚠️ 한글 조합 중에는 건드리지 않고 조금 뒤로 미룬다.
+            if textView.hasMarkedText() {
+                scheduleHighlight(delayMilliseconds: 500)
+                return
+            }
+
+            let string = textView.string
+            let length = (string as NSString).length
+            let fullRange = NSRange(location: 0, length: length)
+
+            // 1) 이전 하이라이트 제거 (현재 글 길이 기준 범위만 사용 → 범위 초과 예외 방지)
+            if highlightApplied {
+                layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: fullRange)
+                highlightApplied = false
+            }
+
+            // 2) 이름 찾기
+            let specs = parent.characters
+            matches = length > 0 ? CharacterHighlighter.findMatches(in: string, specs: specs) : []
+
+            // 3) 색 입히기 (하이라이트가 켜져 있고, 그 인물의 '하이라이트' 옵션이 켜진 경우만)
+            if parent.highlightEnabled {
+                var colors: [UUID: NSColor] = [:]
+                for spec in specs where spec.highlight {
+                    colors[spec.id] = CharacterPalette.highlightColor(spec.colorIndex)
+                }
+                for m in matches {
+                    guard let color = colors[m.characterID] else { continue }
+                    layoutManager.addTemporaryAttribute(.backgroundColor, value: color, forCharacterRange: m.range)
+                    highlightApplied = true
+                }
+            }
+
+            // 4) 언급 횟수 보고 (바뀐 경우만)
+            var counts: [UUID: Int] = [:]
+            for m in matches { counts[m.characterID, default: 0] += 1 }
+            if counts != lastCounts {
+                lastCounts = counts
+                let report = parent.onMentionCounts
+                DispatchQueue.main.async { report(counts) }
+            }
+
+            // 5) 커서 아래 인물 갱신
+            updateCaretCharacter(in: textView)
+        }
+
+        /// 커서가 어떤 인물 이름 위(양 끝 포함)에 있는지 확인하고, 바뀌었을 때만 알린다.
+        func updateCaretCharacter(in textView: NSTextView) {
+            let caret = textView.selectedRange().location
+            let found = matches.first { caret >= $0.range.location && caret <= NSMaxRange($0.range) }?.characterID
+
+            guard found != lastCaretCharacter else { return }
+            lastCaretCharacter = found
+
+            // 뷰 갱신/선택 변경 처리 도중에 SwiftUI 상태를 바꾸면 경고가 나므로 다음 런루프로 미룬다.
+            let report = parent.onCaretCharacter
+            DispatchQueue.main.async { report(found) }
         }
 
         // MARK: 여백

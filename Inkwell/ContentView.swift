@@ -5,7 +5,7 @@
 //  창 하나의 최상위 화면들.
 //   WindowRoot    : 창 하나의 뿌리. 이 창의 EditorSession 을 만들고 하위 화면에 나눠 준다.
 //   WelcomeView   : 프로젝트가 없을 때의 첫 화면
-//   WorkspaceView : 챕터 사이드바 + 에디터 + 상태바 + (오른쪽) 검색/이전 버전 패널
+//   WorkspaceView : 챕터 사이드바 + 에디터 + 상태바 + (오른쪽) 검색/이전 버전/인물·설정 패널
 //
 //  View 는 "그리기"만 담당하고, 실제 처리는 EditorSession / ProjectDocument 에 맡긴다.
 //
@@ -34,15 +34,16 @@ struct WindowRoot: View {
         // 이 창의 NSWindow 를 세션에 알려 준다. (다른 창에서 앞으로 가져오기, 닫힘 감지)
         .background(WindowAccessor { session.attachWindow($0) })
         .frame(minWidth: 820, minHeight: 520)
-        // session.errorMessage 가 생기면 알림창을 띄우고, 닫으면 다시 nil 로 되돌린다.
+        // errorMessage(오류) 또는 infoMessage(성공 안내)가 생기면 알림창을 띄우고, 닫으면 둘 다 비운다.
+        // 알림창이 하나뿐이어야 SwiftUI 가 "여러 알림이 동시에" 라며 하나를 무시하는 일이 없다.
         .alert("알림",
                isPresented: Binding(
-                   get: { session.errorMessage != nil },
-                   set: { if !$0 { session.errorMessage = nil } }
+                   get: { session.errorMessage != nil || session.infoMessage != nil },
+                   set: { if !$0 { session.errorMessage = nil; session.infoMessage = nil } }
                )) {
             Button("확인", role: .cancel) {}
         } message: {
-            Text(session.errorMessage ?? "")
+            Text(session.errorMessage ?? session.infoMessage ?? "")
         }
     }
 }
@@ -86,6 +87,8 @@ struct WorkspaceView: View {
     // 집중 모드 / 타자기 스크롤 설정. 모든 창이 같은 값을 공유한다.
     @AppStorage("inkwell.focusMode") private var focusMode = false
     @AppStorage("inkwell.typewriterMode") private var typewriterMode = false
+    // 인물 이름 하이라이트 (기본 켜짐).
+    @AppStorage("inkwell.highlightCharacters") private var highlightCharacters = true
 
     /// "새 권 만들기" 알림창의 입력값.
     @State private var newVolumeTitle = ""
@@ -98,16 +101,17 @@ struct WorkspaceView: View {
             HStack(spacing: 0) {
                 editorColumn
 
-                // 오른쪽 패널 (검색 / 이전 버전)
+                // 오른쪽 패널 (검색 / 이전 버전 / 인물·설정)
                 if let panel = session.sidePanel {
                     Divider()
                     Group {
                         switch panel {
                         case .search:  SearchPanel()
                         case .history: HistoryPanel()
+                        case .story:   StoryPanel()
                         }
                     }
-                    .frame(width: 340)
+                    .frame(width: panel == .story ? 370 : 340)
                 }
             }
         }
@@ -123,6 +127,11 @@ struct WorkspaceView: View {
                     Label("전체 검색", systemImage: "magnifyingglass")
                 }
                 .help("프로젝트 전체 검색 / 바꾸기 (⇧⌘F)")
+
+                Button { session.toggleSidePanel(.story) } label: {
+                    Label("인물·설정", systemImage: "person.2")
+                }
+                .help("인물 · 설정 노트 (⇧⌘J)")
 
                 Button { session.toggleSidePanel(.history) } label: {
                     Label("이전 버전", systemImage: "clock.arrow.circlepath")
@@ -171,7 +180,12 @@ struct WorkspaceView: View {
                            pendingSelection: $session.pendingSelection,
                            focusMode: focusMode,
                            typewriterMode: typewriterMode,
-                           onEdit: { session.textEdited() })
+                           onEdit: { session.textEdited() },
+                           characters: (session.document?.characters ?? []).map(CharacterSpec.init),
+                           highlightEnabled: highlightCharacters,
+                           onSelection: { session.currentSelection = $0 },
+                           onCaretCharacter: { session.caretMoved(onto: $0) },
+                           onMentionCounts: { session.updateMentionCounts($0) })
                 Divider()
                 StatusBarView()
             }

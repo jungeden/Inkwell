@@ -90,6 +90,9 @@ struct ChapterSidebar: View {
             Button("이 권에 새 챕터") {
                 session.createChapter(inVolume: volume.id)
             }
+            Button("이 권을 메모 앱으로 보내기") {
+                session.sendToNotes(.volume(volume.id))
+            }
             Divider()
             Button("위로 이동") { session.moveVolume(volume.id, by: -1) }
                 .disabled(allVolumes.first?.id == volume.id)
@@ -155,6 +158,10 @@ struct ChapterSidebar: View {
                         }
                     }
                 }
+            }
+
+            Button("메모 앱으로 보내기") {
+                session.sendToNotes(.chapter(chapter.id))
             }
 
             Divider()
