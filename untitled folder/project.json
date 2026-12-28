@@ -1,0 +1,25 @@
+{
+  "dailyGoal" : 3000,
+  "dayStartHour" : 4,
+  "schemaVersion" : 2,
+  "title" : "untitled folder",
+  "volumes" : [
+    
+    {
+      "chapters" : [
+        {
+          "fileName" : "63CE7BF4-ED7C-4946-A366-6E5DEC05FED9.md",
+          "id" : "63CE7BF4-ED7C-4946-A366-6E5DEC05FED9",
+          "title" : "1화"
+        },
+        {
+          "fileName" : "82A50EE9-DE07-4414-ABDF-8A5BD498BF25.md",
+          "id" : "82A50EE9-DE07-4414-ABDF-8A5BD498BF25",
+          "title" : "2화"
+        }
+      ],
+      "id" : "5D28D37F-7563-428D-960C-1891D9EB97C2",
+      "title" : "1부"
+    }
+  ]
+}

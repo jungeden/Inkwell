@@ -185,6 +185,10 @@ struct StoryCharacter: Codable, Identifiable, Hashable {
     /// 별칭·호칭·애칭. 본문에서 같은 인물로 취급할 표현들 (예: "세진이", "공작님").
     var aliases: [String]
 
+    /// 가명·다른 이름. 신분을 숨기고 쓰는 이름, 개명 전후의 이름처럼 "다른 이름"으로 불리는 경우 (예: "루시안").
+    /// 하이라이트·검색·일관성 점검에서는 이름·별칭과 똑같이 취급한다. (구분해 두는 건 편집할 때 알아보기 쉽게 하려는 것)
+    var pseudonyms: [String]
+
     /// 자유 메모(외모, 성격, 관계 등).
     var note: String
 
@@ -199,6 +203,7 @@ struct StoryCharacter: Codable, Identifiable, Hashable {
 
     init(name: String,
          aliases: [String] = [],
+         pseudonyms: [String] = [],
          note: String = "",
          colorIndex: Int = 0,
          highlight: Bool = true,
@@ -206,6 +211,7 @@ struct StoryCharacter: Codable, Identifiable, Hashable {
         self.id = UUID()
         self.name = name
         self.aliases = aliases
+        self.pseudonyms = pseudonyms
         self.note = note
         self.colorIndex = colorIndex
         self.highlight = highlight
@@ -218,17 +224,18 @@ struct StoryCharacter: Codable, Identifiable, Hashable {
         self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         self.name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
         self.aliases = try c.decodeIfPresent([String].self, forKey: .aliases) ?? []
+        self.pseudonyms = try c.decodeIfPresent([String].self, forKey: .pseudonyms) ?? []   // 3단계 파일에는 없던 필드
         self.note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
         self.colorIndex = try c.decodeIfPresent(Int.self, forKey: .colorIndex) ?? 0
         self.highlight = try c.decodeIfPresent(Bool.self, forKey: .highlight) ?? true
         self.allowShortTerms = try c.decodeIfPresent(Bool.self, forKey: .allowShortTerms) ?? false
     }
 
-    /// 이름 + 별칭을 합친 검색어 목록 (공백 제거, 빈 값·중복 제외).
+    /// 이름 + 별칭 + 가명을 합친 검색어 목록 (공백 제거, 빈 값·중복 제외).
     var allTerms: [String] {
         var seen = Set<String>()
         var result: [String] = []
-        for raw in [name] + aliases {
+        for raw in [name] + aliases + pseudonyms {
             let term = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if !term.isEmpty, seen.insert(term).inserted { result.append(term) }
         }

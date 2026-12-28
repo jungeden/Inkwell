@@ -36,12 +36,13 @@ extension ProjectDocument {
         if let file = loadJSON(NotesIndexFile.self, from: notesIndexURL) {
             settingNotes = file.notes
         }
+        loadConsistency()      // 일관성 점검의 "무시한 후보" 목록 (ProjectDocument+Analysis.swift)
     }
 
     /// JSON 파일을 읽는다. 파일이 없으면 nil.
     /// 파일은 있는데 읽을 수 없다면(깨짐) 이름을 바꿔 옆에 보관하고 nil 을 돌려준다.
     /// → 빈 목록으로 시작한 뒤 저장할 때 깨진 원본을 덮어써서 영영 잃는 일을 막는다.
-    private func loadJSON<T: Decodable>(_ type: T.Type, from file: URL) -> T? {
+    func loadJSON<T: Decodable>(_ type: T.Type, from file: URL) -> T? {
         guard fm.fileExists(atPath: file.path) else { return nil }
         do {
             let data = try Data(contentsOf: file)
@@ -57,7 +58,7 @@ extension ProjectDocument {
 
     // MARK: 저장
 
-    private func writeJSON<T: Encodable>(_ value: T, to file: URL) throws {
+    func writeJSON<T: Encodable>(_ value: T, to file: URL) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         try encoder.encode(value).write(to: file, options: .atomic)

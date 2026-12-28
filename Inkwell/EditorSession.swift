@@ -18,6 +18,7 @@
 import SwiftUI
 import AppKit
 import Combine
+import UniformTypeIdentifiers   // 내보내기 저장창의 파일 형식(UTType)
 
 @MainActor
 final class EditorSession: ObservableObject {
@@ -67,6 +68,16 @@ final class EditorSession: ObservableObject {
     @Published var searchHasSearched = false
     @Published var searchInfo: String?
 
+    // --- 4단계: 분석 / 내보내기 상태 ---
+    @Published var analysisTab: AnalysisTab = .style
+    @Published private(set) var isAnalyzing = false
+    @Published private(set) var styleReport: StyleReport?
+    @Published private(set) var consistencyReport: ConsistencyReport?
+    @Published private(set) var analysisStamp: Date?
+
+    /// 내보내기 설정창 표시 여부.
+    @Published var showExport = false
+
     /// 에디터의 현재 선택 범위. 화면을 다시 그릴 필요가 없으므로 @Published 가 아니다.
     /// ("선택한 글을 인물로 추가", "선택한 글을 메모로 보내기"에서 읽는다.)
     var currentSelection = NSRange(location: 0, length: 0)
@@ -88,6 +99,13 @@ final class EditorSession: ObservableObject {
         case search
         case history
         case story
+        case analysis      // 4단계: 문체 통계 · 일관성 점검 · 등장 현황
+    }
+
+    enum AnalysisTab {
+        case style
+        case check
+        case appearance
     }
 
     enum StoryTab {
@@ -495,11 +513,15 @@ final class EditorSession: ObservableObject {
 
     /// 검색 결과를 눌렀을 때: 해당 챕터로 이동해서 일치한 글자를 선택한다.
     func openHit(_ hit: SearchHit) {
+        openRange(chapterID: hit.chapterID, range: NSRange(location: hit.location, length: hit.length))
+    }
+
+    /// 챕터의 특정 범위로 이동해 선택한다. (검색 결과, 이름 표기 후보, 표기 점검 결과가 함께 쓴다.)
+    func openRange(chapterID: UUID, range: NSRange) {
         guard let doc = document else { return }
-        let range = NSRange(location: hit.location, length: hit.length)
 
         // 다른 창에서 열려 있는 챕터라면 그 창에게 선택을 부탁하고 앞으로 가져온다.
-        if let owner = doc.owner(of: hit.chapterID), owner !== self {
+        if let owner = doc.owner(of: chapterID), owner !== self {
             owner.pendingSelection = range
             owner.bringToFront()
             return
@@ -507,7 +529,7 @@ final class EditorSession: ObservableObject {
 
         // 순서 주의: 선택 범위를 먼저 정해 두어야, 챕터 본문이 올라오는 같은 화면 갱신에서 함께 처리된다.
         pendingSelection = range
-        selectChapter(hit.chapterID)
+        selectChapter(chapterID)
     }
 
     /// 이전 버전으로 복원한다. 복원 직전의 현재 내용도 스냅샷으로 남긴다.
@@ -711,6 +733,7 @@ final class EditorSession: ObservableObject {
             guard let c = doc.characters.first(where: { $0.id == id }) else { return }
             var lines = ["이름: \(c.name)"]
             if !c.aliases.isEmpty { lines.append("별칭: \(c.aliases.joined(separator: ", "))") }
+            if !c.pseudonyms.isEmpty { lines.append("가명·다른 이름: \(c.pseudonyms.joined(separator: ", "))") }
             lines.append("")
             lines.append(c.note)
             payloads = [NotePayload(title: "인물: \(c.name)", body: lines.joined(separator: "\n"))]
@@ -748,5 +771,150 @@ final class EditorSession: ObservableObject {
         // 창 왼쪽 위 근처에 말풍선처럼 띄운다.
         let anchor = NSRect(x: contentView.bounds.midX, y: contentView.bounds.maxY - 1, width: 1, height: 1)
         picker.show(relativeTo: anchor, of: contentView, preferredEdge: .minY)
+    }
+
+    // MARK: - 분석 / 점검 (4단계)
+
+    /// 전체 원고를 읽어 문체 통계와 일관성 점검을 한꺼번에 계산한다.
+    /// 파일 읽기는 여기(메인)에서 하고, 오래 걸리는 계산은 백그라운드에서 한다. 그동안 화면은 멈추지 않는다.
+    func runAnalysis() {
+        guard let doc = document, !isAnalyzing else { return }
+
+        let chapters = doc.chapterTexts()
+        let characters = doc.characters
+        let ignored = doc.ignoredVariants
+        isAnalyzing = true
+
+        Task { [weak self] in
+            let results = await Task.detached(priority: .userInitiated) { () -> (StyleReport, ConsistencyReport) in
+                (StyleAnalyzer.analyzeProject(chapters),
+                 ConsistencyChecker.run(chapters: chapters, characters: characters, ignored: ignored))
+            }.value
+
+            guard let self else { return }
+            self.styleReport = results.0
+            self.consistencyReport = results.1
+            self.analysisStamp = Date()
+            self.isAnalyzing = false
+        }
+    }
+
+    /// "이 후보는 오타가 아님": 기억시키고 현재 결과에서도 바로 지운다.
+    func ignoreVariant(_ variant: NameVariant) {
+        guard let doc = document else { return }
+        run {
+            try doc.ignoreVariant(variant.id)
+            consistencyReport?.variants.removeAll { $0.id == variant.id }
+        }
+    }
+
+    func clearIgnoredVariants() {
+        guard let doc = document else { return }
+        run {
+            try doc.clearIgnoredVariants()
+            infoMessage = "무시 목록을 비웠습니다. [다시 분석]을 누르면 후보가 다시 나타납니다."
+        }
+    }
+
+    /// 이름 표기 후보를 고치기 위해, 검색 패널에 "변형 → 정식 표기" 를 채워 검색해 보여 준다.
+    /// 바로 바꾸지 않는 이유: 변형이 다른 단어의 일부일 수도 있어서, 결과를 눈으로 확인한 뒤 바꾸게 하려는 것.
+    func searchToFix(variant: String, term: String) {
+        searchQuery = variant
+        searchReplacement = term
+        searchUseRegex = false
+        searchIgnoreCase = false
+        sidePanel = .search
+        runSearch()
+    }
+
+    // MARK: - 내보내기 (4단계)
+
+    /// 저장 위치를 묻고, 선택한 형식으로 원고를 내보낸다.
+    func runExport(format: ExportFormat, scope: ExportScope, options: ExportOptions) {
+        guard let doc = document else { return }
+
+        let book: ExportBook
+        do {
+            book = try doc.exportBook(scope: scope, currentChapterID: selectedChapterID)
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+
+        // 기본 파일 이름: 작품 제목 (+ 권/챕터 이름)
+        var baseName = ExportBuilder.sanitizedFileName(book.title)
+        switch scope {
+        case .project: break
+        case .currentChapter:
+            if let title = book.chapters.first?.title { baseName += " - " + ExportBuilder.sanitizedFileName(title) }
+        case .volume:
+            if let title = book.chapters.first?.volumeTitle, !title.isEmpty {
+                baseName += " - " + ExportBuilder.sanitizedFileName(title)
+            }
+        }
+
+        // 1) 저장 위치 고르기
+        let destination: URL
+        if format == .chapterFiles {
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.canCreateDirectories = true
+            panel.allowsMultipleSelection = false
+            panel.title = "내보낼 폴더 선택"
+            panel.message = "고른 폴더 안에 '\(baseName)_챕터별' 폴더를 만들고 챕터 파일을 넣습니다."
+            panel.prompt = "여기에 내보내기"
+            guard panel.runModal() == .OK, let base = panel.url else { return }
+            destination = base.appendingPathComponent("\(baseName)_챕터별", isDirectory: true)
+        } else {
+            let panel = NSSavePanel()
+            panel.title = "내보내기"
+            panel.nameFieldStringValue = "\(baseName).\(format.fileExtension)"
+            if let type = UTType(filenameExtension: format.fileExtension) {
+                panel.allowedContentTypes = [type]
+            }
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            destination = url
+        }
+
+        // 2) 만들어서 쓰기 (EPUB 은 외부 프로그램을 기다려야 하므로 비동기)
+        let chapterCount = book.chapters.count
+        Task { @MainActor [weak self] in
+            do {
+                let message: String
+
+                switch format {
+                case .markdown:
+                    try ExportBuilder.markdown(book, options).write(to: destination, atomically: true, encoding: .utf8)
+                    message = "Markdown 파일을 만들었습니다. (\(chapterCount)개 챕터)"
+
+                case .text:
+                    try ExportBuilder.plainText(book, options).write(to: destination, atomically: true, encoding: .utf8)
+                    message = "텍스트 파일을 만들었습니다. (\(chapterCount)개 챕터)"
+
+                case .chapterFiles:
+                    let count = try ExportBuilder.writeChapterFiles(book, options, to: destination)
+                    message = "챕터 파일 \(count)개를 만들었습니다."
+
+                case .docx:
+                    try ExportBuilder.docxData(book, options).write(to: destination, options: .atomic)
+                    message = "Word 문서를 만들었습니다. (\(chapterCount)개 챕터)"
+
+                case .epub:
+                    try await ExportBuilder.writeEPUB(book, options, to: destination)
+                    message = "EPUB 을 만들었습니다. (\(chapterCount)개 챕터)"
+
+                case .manuscriptPDF:
+                    let result = try ManuscriptPaper.pdfData(book, options)
+                    try result.data.write(to: destination, options: .atomic)
+                    message = "원고지 PDF 를 만들었습니다. (\(result.pages)쪽 · 200자 원고지 기준)"
+                }
+
+                self?.infoMessage = message
+                NSWorkspace.shared.activateFileViewerSelecting([destination])   // Finder 에서 보여 주기
+            } catch {
+                self?.errorMessage = "내보내기에 실패했습니다.\n\(error.localizedDescription)"
+            }
+        }
     }
 }

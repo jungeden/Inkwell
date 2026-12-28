@@ -66,6 +66,9 @@ final class ProjectDocument: ObservableObject {
     /// 설정 노트 목록 (notes.json).
     @Published var settingNotes: [SettingNote] = []
 
+    /// 일관성 점검에서 "오타가 아니다"라고 사용자가 무시한 이름 표기 후보 (consistency.json). 키 형식: "변형|정식표기".
+    @Published var ignoredVariants: Set<String> = []
+
     let fm = FileManager.default
 
     /// stats.json 에 아직 쓰지 않은 변경이 있는가.

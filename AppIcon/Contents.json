@@ -1,0 +1,68 @@
+{
+  "images": [
+    {
+      "filename": "icon_7x7@1x.png",
+      "idiom": "mac",
+      "scale": "1x",
+      "size": "7x7"
+    },
+    {
+      "filename": "icon_7x7@2x.png",
+      "idiom": "mac",
+      "scale": "2x",
+      "size": "7x7"
+    },
+    {
+      "filename": "icon_11x11@1x.png",
+      "idiom": "mac",
+      "scale": "1x",
+      "size": "11x11"
+    },
+    {
+      "filename": "icon_11x11@2x.png",
+      "idiom": "mac",
+      "scale": "2x",
+      "size": "11x11"
+    },
+    {
+      "filename": "icon_24x24@1x.png",
+      "idiom": "mac",
+      "scale": "1x",
+      "size": "24x24"
+    },
+    {
+      "filename": "icon_24x24@2x.png",
+      "idiom": "mac",
+      "scale": "2x",
+      "size": "24x24"
+    },
+    {
+      "filename": "icon_50x50@1x.png",
+      "idiom": "mac",
+      "scale": "1x",
+      "size": "50x50"
+    },
+    {
+      "filename": "icon_50x50@2x.png",
+      "idiom": "mac",
+      "scale": "2x",
+      "size": "50x50"
+    },
+    {
+      "filename": "icon_100x100@1x.png",
+      "idiom": "mac",
+      "scale": "1x",
+      "size": "100x100"
+    },
+    {
+      "filename": "icon_100x100@2x.png",
+      "idiom": "mac",
+      "scale": "2x",
+      "size": "100x100"
+    }
+  ],
+  "info": {
+    "author": "xcode",
+    "version": 1
+  }
+}

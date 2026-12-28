@@ -105,6 +105,20 @@ struct InkwellCommands: Commands {
 
             Divider()
 
+            Button("분석 · 점검 (문체 통계, 이름 표기)") {
+                session?.toggleSidePanel(.analysis)
+            }
+            .keyboardShortcut("a", modifiers: [.command, .shift])
+            .disabled(session?.document == nil)
+
+            Button("내보내기… (Word, EPUB, 원고지 PDF 등)") {
+                session?.showExport = true
+            }
+            .keyboardShortcut("e", modifiers: [.command, .shift])
+            .disabled(session?.document == nil)
+
+            Divider()
+
             Button("프로젝트 전체 검색 / 바꾸기") {
                 session?.toggleSidePanel(.search)
             }

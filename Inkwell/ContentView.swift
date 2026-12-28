@@ -109,9 +109,10 @@ struct WorkspaceView: View {
                         case .search:  SearchPanel()
                         case .history: HistoryPanel()
                         case .story:   StoryPanel()
+                        case .analysis: AnalysisPanel()
                         }
                     }
-                    .frame(width: panel == .story ? 370 : 340)
+                    .frame(width: panel == .search || panel == .history ? 340 : 380)
                 }
             }
         }
@@ -133,6 +134,16 @@ struct WorkspaceView: View {
                 }
                 .help("인물 · 설정 노트 (⇧⌘J)")
 
+                Button { session.toggleSidePanel(.analysis) } label: {
+                    Label("분석·점검", systemImage: "chart.bar.doc.horizontal")
+                }
+                .help("문체 통계 · 일관성 점검 · 등장 현황 (⇧⌘A)")
+
+                Button { session.showExport = true } label: {
+                    Label("내보내기", systemImage: "square.and.arrow.up")
+                }
+                .help("Word / EPUB / 원고지 PDF 등으로 내보내기 (⇧⌘E)")
+
                 Button { session.toggleSidePanel(.history) } label: {
                     Label("이전 버전", systemImage: "clock.arrow.circlepath")
                 }
@@ -146,6 +157,9 @@ struct WorkspaceView: View {
         }
         .sheet(isPresented: $session.showSettings) {
             ProjectSettingsView().environmentObject(session)
+        }
+        .sheet(isPresented: $session.showExport) {
+            ExportSheet().environmentObject(session)
         }
         .alert("새 권 만들기", isPresented: $session.showNewVolumePrompt) {
             TextField("권 이름 (예: 1권, 제2부)", text: $newVolumeTitle)

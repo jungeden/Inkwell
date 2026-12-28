@@ -130,12 +130,15 @@ private struct CharacterEditor: View {
     @State private var draft: StoryCharacter
     /// 별칭 입력창의 글자("세진이, 공작님"). 저장할 때 배열로 쪼갠다.
     @State private var aliasText: String
+    /// 가명·다른 이름 입력창의 글자.
+    @State private var pseudonymText: String
     @State private var saveTask: Task<Void, Never>?
     @State private var showDeleteConfirm = false
 
     init(character: StoryCharacter) {
         _draft = State(initialValue: character)
         _aliasText = State(initialValue: character.aliases.joined(separator: ", "))
+        _pseudonymText = State(initialValue: character.pseudonyms.joined(separator: ", "))
     }
 
     var body: some View {
@@ -150,6 +153,14 @@ private struct CharacterEditor: View {
                     TextField("별칭 (쉼표로 구분: 세진이, 공작님)", text: $aliasText)
                         .textFieldStyle(.roundedBorder)
                     Text("본문에서 이 표현들도 같은 인물로 찾습니다.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    TextField("가명·다른 이름 (쉼표로 구분: 루시안, 이안)", text: $pseudonymText)
+                        .textFieldStyle(.roundedBorder)
+                    Text("신분을 숨길 때 쓰는 이름, 개명 전 이름 등. 별칭과 똑같이 본문에서 찾습니다.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -205,10 +216,10 @@ private struct CharacterEditor: View {
         // 어떤 입력이든 바뀌면 저장을 예약한다.
         .onChange(of: draft) { _, _ in scheduleSave() }
         .onChange(of: aliasText) { _, newValue in
-            draft.aliases = newValue
-                .split(whereSeparator: { ",，、".contains($0) })
-                .map { $0.trimmingCharacters(in: .whitespaces) }
-                .filter { !$0.isEmpty }
+            draft.aliases = CharacterEditor.splitList(newValue)
+        }
+        .onChange(of: pseudonymText) { _, newValue in
+            draft.pseudonyms = CharacterEditor.splitList(newValue)
         }
         .onDisappear {
             // 다른 인물을 골랐거나 패널이 닫힐 때: 기다리지 말고 지금 저장
@@ -226,6 +237,13 @@ private struct CharacterEditor: View {
         } message: {
             Text("본문 글은 바뀌지 않고, 인물 정보와 메모만 사라집니다.")
         }
+    }
+
+    /// "세진이, 공작님" → ["세진이", "공작님"]. 쉼표(, ，)와 모점(、) 모두 구분자로 인정한다.
+    private static func splitList(_ text: String) -> [String] {
+        text.split(whereSeparator: { ",，、".contains($0) })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
     }
 
     private func scheduleSave() {
