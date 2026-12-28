@@ -1,0 +1,564 @@
+//
+//  MarkdownNoteEditor.swift
+//  Inkwell
+//
+//  설정 노트용 마크다운 편집기 + 미리보기. (5단계)
+//
+//   MarkdownStyler       글자는 그대로 두고 "보이는 서식"만 입히는 규칙. (# 제목, **굵게**, - 목록, 표, [[링크]] ...)
+//   NoteTextView         NSTextView 를 조금 확장 — ⌘+클릭으로 [[링크]] 열기, ⌘B/⌘I/⌘K, 목록에서 엔터 시 다음 항목 자동 생성
+//   MarkdownNoteEditor   위 둘을 SwiftUI 에서 쓰게 감싼 것 (NSViewRepresentable)
+//   MarkdownPreview      서식 기호를 숨기고 읽기 좋게 그려 주는 미리보기. 체크박스를 눌러 켜고 끌 수 있다.
+//
+//  파일에는 순수 마크다운 텍스트만 저장된다. 서식은 화면에 그릴 때만 입히는 임시 속성이다.
+//  한글 입력기(IME) 규칙: 조합 중(hasMarkedText)에는 서식을 다시 입히지 않는다. 조합이 끝나면 다음 변경 때 입힌다.
+//
+
+import SwiftUI
+import AppKit
+
+extension NSAttributedString.Key {
+    /// [[링크]] 구간에 붙이는 표식. 값은 가리키는 이름(String). ⌘+클릭 때 읽는다.
+    static let wikiTarget = NSAttributedString.Key("inkwell.wikiTarget")
+}
+
+// MARK: - 서식 입히기
+
+enum MarkdownStyler {
+
+    static let baseSize: CGFloat = 13
+
+    static var baseAttributes: [NSAttributedString.Key: Any] {
+        [.font: NSFont.systemFont(ofSize: baseSize), .foregroundColor: NSColor.labelColor]
+    }
+
+    private static func rx(_ pattern: String, lines: Bool = true) -> NSRegularExpression {
+        try! NSRegularExpression(pattern: pattern, options: lines ? [.anchorsMatchLines] : [])
+    }
+
+    private static let headingRx   = rx("^(#{1,6})[ \\t]+(.+)$")
+    private static let quoteRx     = rx("^[ \\t]*>.*$")
+    private static let bulletRx    = rx("^[ \\t]*([-*+])[ \\t]")
+    private static let checkedRx   = rx("^[ \\t]*[-*+][ \\t]\\[[xX]\\](.*)$")
+    private static let tableRx     = rx("^[ \\t]*\\|.*$")
+    private static let ruleRx      = rx("^(-{3,}|\\*{3,}|_{3,})[ \\t]*$")
+    private static let boldRx      = rx("\\*\\*([^*\\n]+)\\*\\*", lines: false)
+    private static let italicRx    = rx("(?<![*\\w])\\*([^*\\n]+)\\*(?![*\\w])", lines: false)
+    private static let codeRx      = rx("`([^`\\n]+)`", lines: false)
+
+    /// 저장소 전체에 서식을 (다시) 입힌다. 글자는 건드리지 않고 속성만 바꾼다.
+    /// - Parameter resolve: [[이름]] 이 이미 있는 노트·인물인지 알려 주는 함수. (없으면 주황색으로 칠한다.)
+    static func apply(to storage: NSTextStorage, resolve: (String) -> LinkTarget) {
+        let length = storage.length
+        let full = NSRange(location: 0, length: length)
+
+        storage.beginEditing()
+        defer { storage.endEditing() }
+
+        storage.setAttributes(baseAttributes, range: full)
+        guard length > 0 else { return }
+
+        let text = storage.string
+        let base = NSFont.systemFont(ofSize: baseSize)
+        let dim = NSColor.tertiaryLabelColor
+
+        func each(_ regex: NSRegularExpression, _ body: (NSTextCheckingResult) -> Void) {
+            regex.enumerateMatches(in: text, range: full) { match, _, _ in
+                if let match { body(match) }
+            }
+        }
+
+        // 제목: 줄 전체를 굵고 크게, '#' 기호는 흐리게
+        each(headingRx) { m in
+            let level = m.range(at: 1).length
+            let sizes: [CGFloat] = [22, 18, 16, 14, 13, 13]
+            storage.addAttribute(.font,
+                                 value: NSFont.systemFont(ofSize: sizes[min(level, 6) - 1], weight: .bold),
+                                 range: m.range)
+            storage.addAttribute(.foregroundColor, value: dim, range: m.range(at: 1))
+        }
+
+        // 인용
+        each(quoteRx) { m in
+            storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: m.range)
+        }
+
+        // 목록 기호
+        each(bulletRx) { m in
+            storage.addAttribute(.foregroundColor, value: NSColor.controlAccentColor, range: m.range(at: 1))
+        }
+
+        // 완료한 체크박스 항목: 취소선 + 흐리게
+        each(checkedRx) { m in
+            let rest = m.range(at: 1)
+            storage.addAttributes([.strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                                   .foregroundColor: NSColor.secondaryLabelColor], range: rest)
+        }
+
+        // 표: 칸이 맞아 보이도록 고정폭
+        each(tableRx) { m in
+            storage.addAttribute(.font,
+                                 value: NSFont.monospacedSystemFont(ofSize: baseSize - 1, weight: .regular),
+                                 range: m.range)
+        }
+
+        // 가로줄
+        each(ruleRx) { m in
+            storage.addAttribute(.foregroundColor, value: dim, range: m.range)
+        }
+
+        // **굵게**
+        each(boldRx) { m in
+            let font = (storage.attribute(.font, at: m.range.location, effectiveRange: nil) as? NSFont) ?? base
+            storage.addAttribute(.font,
+                                 value: NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask),
+                                 range: m.range)
+            storage.addAttribute(.foregroundColor, value: dim, range: NSRange(location: m.range.location, length: 2))
+            storage.addAttribute(.foregroundColor, value: dim, range: NSRange(location: NSMaxRange(m.range) - 2, length: 2))
+        }
+
+        // *기울임*  (한글 글꼴에는 기울임 글꼴이 없는 경우가 많아 기울기 속성을 함께 준다.)
+        each(italicRx) { m in
+            storage.addAttribute(.obliqueness, value: 0.18, range: m.range)
+            storage.addAttribute(.foregroundColor, value: dim, range: NSRange(location: m.range.location, length: 1))
+            storage.addAttribute(.foregroundColor, value: dim, range: NSRange(location: NSMaxRange(m.range) - 1, length: 1))
+        }
+
+        // `코드`
+        each(codeRx) { m in
+            storage.addAttributes([
+                .font: NSFont.monospacedSystemFont(ofSize: baseSize - 1, weight: .regular),
+                .backgroundColor: NSColor.quaternaryLabelColor
+            ], range: m.range)
+        }
+
+        // [[링크]] — 마지막에 입혀서 다른 서식보다 우선한다.
+        for link in WikiLinks.links(in: text) {
+            let exists: Bool
+            if case .missing = resolve(link.target) { exists = false } else { exists = true }
+            storage.addAttributes([
+                .foregroundColor: exists ? NSColor.linkColor : NSColor.systemOrange,
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
+                .wikiTarget: link.target,
+                .toolTip: exists ? "⌘+클릭: 열기" : "아직 없는 이름입니다. ⌘+클릭하면 이 이름으로 새 노트를 만듭니다."
+            ], range: link.range)
+        }
+    }
+}
+
+// MARK: - 텍스트 뷰
+
+/// 노트 본문용 NSTextView.
+final class NoteTextView: NSTextView {
+
+    /// ⌘+클릭으로 [[링크]] 를 열 때 호출. 인자는 링크가 가리키는 이름.
+    var onOpenLink: ((String) -> Void)?
+
+    // 목록 줄: 들여쓰기, 기호, (체크박스), 내용
+    private static let listRx = try! NSRegularExpression(
+        pattern: "^([ \\t]*)([-*+])[ \\t]+(\\[[ xX]\\][ \\t]+)?(.*)$"
+    )
+
+    // MARK: ⌘+클릭 → 링크 열기
+
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.command), !hasMarkedText() {
+            let point = convert(event.locationInWindow, from: nil)
+            let index = characterIndexForInsertion(at: point)
+            if let target = wikiTarget(near: index) {
+                onOpenLink?(target)
+                return
+            }
+        }
+        super.mouseDown(with: event)
+    }
+
+    private func wikiTarget(near index: Int) -> String? {
+        guard let storage = textStorage, storage.length > 0 else { return nil }
+        for i in [index, index - 1] where i >= 0 && i < storage.length {
+            if let target = storage.attribute(.wikiTarget, at: i, effectiveRange: nil) as? String {
+                return target
+            }
+        }
+        return nil
+    }
+
+    // MARK: 단축키: ⌘B 굵게, ⌘I 기울임, ⌘K 링크
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self,
+              !hasMarkedText(),
+              event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+              let key = event.charactersIgnoringModifiers else {
+            return super.performKeyEquivalent(with: event)
+        }
+        switch key {
+        case "b": wrapSelection("**", "**"); return true
+        case "i": wrapSelection("*", "*"); return true
+        case "k": wrapSelection("[[", "]]"); return true
+        default:  return super.performKeyEquivalent(with: event)
+        }
+    }
+
+    /// 선택한 글을 앞뒤 기호로 감싼다. 선택이 없으면 기호만 넣고 커서를 가운데에 둔다.
+    private func wrapSelection(_ prefix: String, _ suffix: String) {
+        let range = selectedRange()
+        let selected = (string as NSString).substring(with: range)
+        insertText(prefix + selected + suffix, replacementRange: range)
+        setSelectedRange(NSRange(location: range.location + (prefix as NSString).length, length: range.length))
+    }
+
+    // MARK: 목록에서 엔터 → 다음 항목 자동 생성
+
+    override func insertNewline(_ sender: Any?) {
+        guard !hasMarkedText() else { super.insertNewline(sender); return }
+
+        let ns = string as NSString
+        let caret = selectedRange()
+        guard caret.length == 0 else { super.insertNewline(sender); return }
+
+        let lineRange = ns.lineRange(for: NSRange(location: caret.location, length: 0))
+        var line = ns.substring(with: lineRange)
+        if line.hasSuffix("\n") { line.removeLast() }
+        let lineNS = line as NSString
+        let lineEnd = lineRange.location + lineNS.length
+
+        // 커서가 줄 끝에 있고, 그 줄이 목록 항목일 때만 개입한다.
+        guard caret.location == lineEnd,
+              let m = Self.listRx.firstMatch(in: line, range: NSRange(location: 0, length: lineNS.length)) else {
+            super.insertNewline(sender)
+            return
+        }
+
+        let indent = lineNS.substring(with: m.range(at: 1))
+        let marker = lineNS.substring(with: m.range(at: 2))
+        let hasBox = m.range(at: 3).location != NSNotFound
+        let rest = lineNS.substring(with: m.range(at: 4))
+
+        if rest.trimmingCharacters(in: .whitespaces).isEmpty {
+            // 빈 항목에서 엔터: 목록을 끝낸다. (기호만 남은 줄을 비운다.)
+            insertText("", replacementRange: NSRange(location: lineRange.location, length: lineNS.length))
+        } else {
+            insertText("\n" + indent + marker + " " + (hasBox ? "[ ] " : ""), replacementRange: caret)
+        }
+    }
+}
+
+// MARK: - SwiftUI 래퍼
+
+struct MarkdownNoteEditor: NSViewRepresentable {
+
+    @Binding var text: String
+
+    /// 링크 해석 결과가 달라질 수 있는 상황(노트 추가·이름 변경, 인물 이름 변경)에서 값이 바뀌는 서명.
+    /// 바뀌면 글자는 그대로 두고 서식만 다시 입힌다.
+    var linkSignature: Int
+
+    var resolve: (String) -> LinkTarget
+    var onOpenLink: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        // TextKit 1 구성을 직접 만든다. (프로젝트 전체가 TextKit 1 기준)
+        let storage = NSTextStorage()
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        storage.addLayoutManager(layout)
+        layout.addTextContainer(container)
+
+        let textView = NoteTextView(frame: .zero, textContainer: container)
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.allowsUndo = true
+        textView.isRichText = false
+        textView.drawsBackground = false
+        textView.textContainerInset = NSSize(width: 6, height: 8)
+        // 마크다운 기호(따옴표·대시)가 멋대로 바뀌지 않게
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.delegate = context.coordinator
+        textView.onOpenLink = onOpenLink
+        textView.string = text
+
+        context.coordinator.textView = textView
+        context.coordinator.lastSignature = linkSignature
+        context.coordinator.restyle(textView)
+
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.documentView = textView
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let textView = context.coordinator.textView else { return }
+        context.coordinator.parent = self
+        textView.onOpenLink = onOpenLink
+
+        // 조합 중에는 아무것도 건드리지 않는다.
+        guard !textView.hasMarkedText() else { return }
+
+        var needsStyle = false
+        if textView.string != text {
+            textView.string = text          // 바깥에서 본문이 바뀐 경우(체크박스 토글 등)
+            needsStyle = true
+        }
+        if context.coordinator.lastSignature != linkSignature {
+            context.coordinator.lastSignature = linkSignature
+            needsStyle = true
+        }
+        if needsStyle { context.coordinator.restyle(textView) }
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: MarkdownNoteEditor
+        weak var textView: NoteTextView?
+        var lastSignature: Int?
+
+        init(_ parent: MarkdownNoteEditor) { self.parent = parent }
+
+        func textDidChange(_ notification: Notification) {
+            guard let tv = notification.object as? NSTextView else { return }
+            parent.text = tv.string
+            if !tv.hasMarkedText() { restyle(tv) }
+        }
+
+        func restyle(_ tv: NSTextView) {
+            guard let storage = tv.textStorage else { return }
+            MarkdownStyler.apply(to: storage, resolve: parent.resolve)
+            tv.typingAttributes = MarkdownStyler.baseAttributes
+        }
+    }
+}
+
+// MARK: - 미리보기
+
+/// 서식 기호를 숨기고 보기 좋게 그려 주는 읽기용 화면.
+/// 체크박스(`- [ ]`)는 눌러서 바꿀 수 있고, [[링크]] 는 그냥 클릭하면 열린다.
+struct MarkdownPreview: View {
+
+    let text: String
+    let resolve: (String) -> LinkTarget
+    /// 체크박스를 눌렀을 때. 인자는 본문에서의 줄 번호(0부터).
+    let onToggleCheckbox: (Int) -> Void
+    let onOpenLink: (String) -> Void
+
+    private enum Block {
+        case heading(Int, String)
+        case bullet(Int, String)                 // (들여쓰기 단계, 내용)
+        case check(Int, Bool, String)            // (줄 번호, 체크 여부, 내용)
+        case quote(String)
+        case table([[String]], hasHeader: Bool)
+        case rule
+        case paragraph(String)
+    }
+
+    var body: some View {
+        let blocks = parse()
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                    view(for: block)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(8)
+        }
+        .environment(\.openURL, OpenURLAction { url in
+            guard url.scheme == "inkwell",
+                  let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                  let target = items.first(where: { $0.name == "t" })?.value else {
+                return .systemAction
+            }
+            onOpenLink(target)
+            return .handled
+        })
+    }
+
+    // MARK: 블록 그리기
+
+    @ViewBuilder
+    private func view(for block: Block) -> some View {
+        switch block {
+        case .heading(let level, let content):
+            let sizes: [CGFloat] = [24, 19, 16, 14, 13, 13]
+            inline(content)
+                .font(.system(size: sizes[min(level, 6) - 1], weight: .bold))
+                .padding(.top, level <= 2 ? 6 : 2)
+
+        case .bullet(let depth, let content):
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("•")
+                inline(content)
+            }
+            .padding(.leading, CGFloat(depth) * 14)
+
+        case .check(let line, let checked, let content):
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Button { onToggleCheckbox(line) } label: {
+                    Image(systemName: checked ? "checkmark.square.fill" : "square")
+                }
+                .buttonStyle(.plain)
+                inline(content)
+                    .strikethrough(checked)
+                    .foregroundStyle(checked ? .secondary : .primary)
+            }
+
+        case .quote(let content):
+            HStack(spacing: 8) {
+                Rectangle().fill(Color.secondary.opacity(0.5)).frame(width: 3)
+                inline(content).foregroundStyle(.secondary)
+            }
+
+        case .table(let rows, let hasHeader):
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 5) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { r, cells in
+                    GridRow {
+                        ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
+                            inline(cell)
+                                .fontWeight(hasHeader && r == 0 ? .bold : .regular)
+                        }
+                    }
+                }
+            }
+            .padding(8)
+            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+
+        case .rule:
+            Divider()
+
+        case .paragraph(let content):
+            inline(content)
+        }
+    }
+
+    /// 줄 안의 서식(**굵게**, *기울임*, `코드`, [[링크]])을 입힌 글자로 바꾼다.
+    private func inline(_ source: String) -> Text {
+        // [[이름|표시]] 를 일반 마크다운 링크로 바꿔 두면 아래 변환기가 링크로 만들어 준다.
+        let unreserved = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~")
+        let mutable = NSMutableString(string: source)
+        for link in WikiLinks.links(in: source).reversed() {
+            let encoded = link.target.addingPercentEncoding(withAllowedCharacters: unreserved) ?? ""
+            mutable.replaceCharacters(in: link.range, with: "[\(link.label)](inkwell://link?t=\(encoded))")
+        }
+        let converted = mutable as String
+
+        let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+        var attributed = (try? AttributedString(markdown: converted, options: options)) ?? AttributedString(converted)
+
+        // 링크 색: 있는 대상은 강조색, 아직 없는 이름은 주황. (런을 훑는 동안은 바꾸지 않고 모아 둔다.)
+        var recolor: [(Range<AttributedString.Index>, Bool)] = []
+        for run in attributed.runs {
+            guard let url = run.link, url.scheme == "inkwell",
+                  let target = URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first(where: { $0.name == "t" })?.value else { continue }
+            var exists = true
+            if case .missing = resolve(target) { exists = false }
+            recolor.append((run.range, exists))
+        }
+        for (range, exists) in recolor {
+            attributed[range].foregroundColor = exists ? Color.accentColor : Color.orange
+        }
+        return Text(attributed)
+    }
+
+    // MARK: 마크다운 → 블록
+
+    private func parse() -> [Block] {
+        let lines = text.components(separatedBy: "\n")
+        var blocks: [Block] = []
+        var paragraph: [String] = []
+
+        func flush() {
+            if !paragraph.isEmpty {
+                blocks.append(.paragraph(paragraph.joined(separator: "\n")))
+                paragraph = []
+            }
+        }
+
+        var i = 0
+        while i < lines.count {
+            let raw = lines[i]
+            let line = raw.trimmingCharacters(in: .whitespaces)
+
+            if line.isEmpty { flush(); i += 1; continue }
+
+            // 제목
+            let hashes = line.prefix(while: { $0 == "#" }).count
+            if (1...6).contains(hashes), line.dropFirst(hashes).first == " " {
+                flush()
+                blocks.append(.heading(hashes, String(line.dropFirst(hashes + 1)).trimmingCharacters(in: .whitespaces)))
+                i += 1; continue
+            }
+
+            // 가로줄
+            if line.count >= 3, line.allSatisfy({ $0 == "-" }) || line.allSatisfy({ $0 == "*" }) || line.allSatisfy({ $0 == "_" }) {
+                flush(); blocks.append(.rule); i += 1; continue
+            }
+
+            // 표: '|' 로 시작하는 줄이 이어지는 동안 모은다.
+            if line.hasPrefix("|") {
+                flush()
+                var rows: [[String]] = []
+                var header = false
+                while i < lines.count, lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("|") {
+                    let cells = splitRow(lines[i])
+                    let isSeparator = !cells.isEmpty && cells.allSatisfy { !$0.isEmpty && $0.allSatisfy { "-:".contains($0) } }
+                    if isSeparator {
+                        if rows.count == 1 { header = true }
+                    } else {
+                        rows.append(cells)
+                    }
+                    i += 1
+                }
+                blocks.append(.table(rows, hasHeader: header))
+                continue
+            }
+
+            // 인용
+            if line.hasPrefix(">") {
+                flush()
+                blocks.append(.quote(String(line.dropFirst()).trimmingCharacters(in: .whitespaces)))
+                i += 1; continue
+            }
+
+            // 목록 / 체크박스
+            if let first = line.first, "-*+".contains(first), line.dropFirst().first == " " {
+                flush()
+                let leading = raw.prefix(while: { $0 == " " || $0 == "\t" }).count
+                let depth = leading / 2
+                var content = String(line.dropFirst(2))
+                if content.hasPrefix("[ ] ") || content == "[ ]" {
+                    blocks.append(.check(i, false, String(content.dropFirst(min(4, content.count)))))
+                } else if content.hasPrefix("[x] ") || content.hasPrefix("[X] ") {
+                    blocks.append(.check(i, true, String(content.dropFirst(4))))
+                } else {
+                    content = content.trimmingCharacters(in: .whitespaces)
+                    blocks.append(.bullet(depth, content))
+                }
+                i += 1; continue
+            }
+
+            paragraph.append(line)
+            i += 1
+        }
+        flush()
+        return blocks
+    }
+
+    /// "| a | b |" → ["a", "b"]
+    private func splitRow(_ row: String) -> [String] {
+        var trimmed = row.trimmingCharacters(in: .whitespaces)
+        if trimmed.hasPrefix("|") { trimmed.removeFirst() }
+        if trimmed.hasSuffix("|") { trimmed.removeLast() }
+        return trimmed.split(separator: "|", omittingEmptySubsequences: false)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+}

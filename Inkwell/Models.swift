@@ -251,17 +251,36 @@ struct CharactersFile: Codable {
 
 // MARK: - 설정 노트 (3단계)
 
-/// 세계관·연표·용어집 같은 자유 메모 하나. 본문은 `notes/<UUID>.md`, 제목만 `notes.json` 에 둔다.
+/// 세계관·연표·용어집 같은 자유 메모 하나. 본문은 `notes/<UUID>.md`, 제목·종류·태그는 `notes.json` 에 둔다.
+/// (5단계: 종류(kind)와 태그(tags)가 추가되었다. 옛 notes.json 에는 없는 필드라 decodeIfPresent + 기본값으로 읽는다.)
 struct SettingNote: Codable, Identifiable, Hashable {
     var id: UUID
     var title: String
     var fileName: String
 
-    init(title: String) {
+    /// 노트 종류. 종류마다 새 노트를 만들 때 채워 주는 양식(NoteKind.template)이 다르다.
+    var kind: NoteKind
+
+    /// 태그. 목록 검색에서 제목과 함께 찾는다. (저장할 때는 '#' 없이 단어만 둔다.)
+    var tags: [String]
+
+    init(title: String, kind: NoteKind = .general) {
         let newID = UUID()
         self.id = newID
         self.title = title
         self.fileName = "\(newID.uuidString).md"
+        self.kind = kind
+        self.tags = []
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let newID = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.id = newID
+        self.title = try c.decodeIfPresent(String.self, forKey: .title) ?? "제목 없음"
+        self.fileName = try c.decodeIfPresent(String.self, forKey: .fileName) ?? "\(newID.uuidString).md"
+        self.kind = try c.decodeIfPresent(NoteKind.self, forKey: .kind) ?? .general
+        self.tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
     }
 }
 

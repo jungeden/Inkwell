@@ -105,6 +105,12 @@ struct InkwellCommands: Commands {
 
             Divider()
 
+            Button("인물 관계도…") {
+                session?.showRelations = true
+            }
+            .keyboardShortcut("r", modifiers: [.command, .shift])
+            .disabled(session?.document == nil)
+
             Button("분석 · 점검 (문체 통계, 이름 표기)") {
                 session?.toggleSidePanel(.analysis)
             }

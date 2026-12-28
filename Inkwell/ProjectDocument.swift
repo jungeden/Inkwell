@@ -69,6 +69,12 @@ final class ProjectDocument: ObservableObject {
     /// 일관성 점검에서 "오타가 아니다"라고 사용자가 무시한 이름 표기 후보 (consistency.json). 키 형식: "변형|정식표기".
     @Published var ignoredVariants: Set<String> = []
 
+    /// 인물 관계 목록 (relations.json). 저장·수정은 ProjectDocument+Relations.swift.
+    @Published var relations: [CharacterRelation] = []
+
+    /// 관계도에서 인물 노드가 놓인 위치(가상 평면 좌표). relations.json 에 함께 저장된다.
+    @Published var graphPositions: [UUID: GraphPoint] = [:]
+
     let fm = FileManager.default
 
     /// stats.json 에 아직 쓰지 않은 변경이 있는가.

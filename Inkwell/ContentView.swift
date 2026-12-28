@@ -134,6 +134,11 @@ struct WorkspaceView: View {
                 }
                 .help("인물 · 설정 노트 (⇧⌘J)")
 
+                Button { session.showRelations = true } label: {
+                    Label("관계도", systemImage: "point.3.connected.trianglepath.dotted")
+                }
+                .help("인물 관계도 (⇧⌘R)")
+
                 Button { session.toggleSidePanel(.analysis) } label: {
                     Label("분석·점검", systemImage: "chart.bar.doc.horizontal")
                 }
@@ -160,6 +165,9 @@ struct WorkspaceView: View {
         }
         .sheet(isPresented: $session.showExport) {
             ExportSheet().environmentObject(session)
+        }
+        .sheet(isPresented: $session.showRelations) {
+            RelationGraphSheet().environmentObject(session)
         }
         .alert("새 권 만들기", isPresented: $session.showNewVolumePrompt) {
             TextField("권 이름 (예: 1권, 제2부)", text: $newVolumeTitle)

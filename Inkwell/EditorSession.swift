@@ -78,6 +78,9 @@ final class EditorSession: ObservableObject {
     /// 내보내기 설정창 표시 여부.
     @Published var showExport = false
 
+    /// 5단계: 인물 관계도 창 표시 여부.
+    @Published var showRelations = false
+
     /// 에디터의 현재 선택 범위. 화면을 다시 그릴 필요가 없으므로 @Published 가 아니다.
     /// ("선택한 글을 인물로 추가", "선택한 글을 메모로 보내기"에서 읽는다.)
     var currentSelection = NSRange(location: 0, length: 0)
@@ -663,17 +666,71 @@ final class EditorSession: ObservableObject {
         }
     }
 
-    func addNote() {
+    /// 새 노트를 만든다. 종류에 맞는 양식이 본문에 미리 채워진다.
+    func addNote(kind: NoteKind = .general) {
         guard let doc = document else { return }
         run {
-            let id = try doc.addNote(title: "새 노트")
+            let title = kind == .general ? "새 노트" : "새 \(kind.label)"
+            let id = try doc.addNote(title: title, kind: kind)
             selectedNoteID = id
         }
     }
 
-    func saveNote(_ id: UUID, title: String, body: String) {
+    func saveNote(_ id: UUID, title: String, body: String, kind: NoteKind, tags: [String]) {
         guard let doc = document else { return }
-        run { try doc.updateNote(id, title: title, body: body) }
+        run { try doc.updateNote(id, title: title, body: body, kind: kind, tags: tags) }
+    }
+
+    /// 노트 본문의 [[링크]] 를 ⌘+클릭(또는 미리보기에서 클릭)했을 때.
+    /// 노트면 그 노트로, 인물이면 인물 탭으로 이동하고, 아직 없는 이름이면 그 이름으로 새 노트를 만든다.
+    func openWikiLink(_ target: String) {
+        guard let doc = document else { return }
+        run {
+            switch doc.resolveLink(target) {
+            case .note(let id):
+                sidePanel = .story; storyTab = .notes; selectedNoteID = id
+            case .character(let id):
+                sidePanel = .story; storyTab = .characters; selectedCharacterID = id
+            case .missing(let name):
+                let id = try doc.addNote(title: name, kind: .general)
+                sidePanel = .story; storyTab = .notes; selectedNoteID = id
+            }
+        }
+    }
+
+    /// 백링크 목록의 항목을 눌렀을 때.
+    func openBacklink(_ backlink: Backlink) {
+        sidePanel = .story
+        switch backlink.source {
+        case .note(let id):      storyTab = .notes; selectedNoteID = id
+        case .character(let id): storyTab = .characters; selectedCharacterID = id
+        }
+    }
+
+    // MARK: - 인물 관계 (5단계)
+
+    /// 관계를 추가하고 새 관계의 id 를 돌려준다. (실패하면 nil — 오류 알림은 이미 띄웠다.)
+    @discardableResult
+    func addRelation(from a: UUID, to b: UUID) -> UUID? {
+        guard let doc = document else { return nil }
+        var created: UUID?
+        run { created = try doc.addRelation(from: a, to: b) }
+        return created
+    }
+
+    func updateRelation(_ relation: CharacterRelation) {
+        guard let doc = document else { return }
+        run { try doc.updateRelation(relation) }
+    }
+
+    func deleteRelation(_ id: UUID) {
+        guard let doc = document else { return }
+        run { try doc.deleteRelation(id) }
+    }
+
+    func saveGraphPositions(_ positions: [UUID: GraphPoint]) {
+        guard let doc = document else { return }
+        run { try doc.setGraphPositions(positions) }
     }
 
     func deleteNote(_ id: UUID) {

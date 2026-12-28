@@ -37,6 +37,7 @@ extension ProjectDocument {
             settingNotes = file.notes
         }
         loadConsistency()      // 일관성 점검의 "무시한 후보" 목록 (ProjectDocument+Analysis.swift)
+        loadRelations()        // 5단계: 인물 관계와 관계도 노드 위치 (ProjectDocument+Relations.swift)
     }
 
     /// JSON 파일을 읽는다. 파일이 없으면 nil.
@@ -105,6 +106,8 @@ extension ProjectDocument {
         let old = characters
         characters.removeAll { $0.id == id }
         do { try saveCharacters() } catch { characters = old; throw error }
+        // 그 인물이 들어 있던 관계도 함께 정리한다. (실패해도 인물 삭제 자체는 유효하다.)
+        try? removeRelations(ofCharacter: id)
     }
 
     /// 이름·별칭 중 `term` 과 같은 것을 가진 인물. (선택한 글을 인물로 추가할 때 중복 확인용)
@@ -116,12 +119,13 @@ extension ProjectDocument {
     // MARK: 설정 노트
 
     @discardableResult
-    func addNote(title: String) throws -> UUID {
+    func addNote(title: String, kind: NoteKind = .general) throws -> UUID {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let note = SettingNote(title: trimmed.isEmpty ? "새 노트" : trimmed)
+        let note = SettingNote(title: trimmed.isEmpty ? "새 노트" : trimmed, kind: kind)
 
+        // 종류별 양식(템플릿)을 본문에 미리 채워 둔다. 일반 노트는 빈 본문.
         try fm.createDirectory(at: notesDirURL, withIntermediateDirectories: true)
-        try "".write(to: noteURL(note), atomically: true, encoding: .utf8)
+        try kind.template.write(to: noteURL(note), atomically: true, encoding: .utf8)
 
         let old = settingNotes
         settingNotes.append(note)
@@ -129,8 +133,8 @@ extension ProjectDocument {
         return note.id
     }
 
-    /// 제목과 본문을 함께 저장한다. (편집창이 디바운스로 호출)
-    func updateNote(_ id: UUID, title: String, body: String) throws {
+    /// 제목·종류·태그·본문을 함께 저장한다. (편집창이 디바운스로 호출)
+    func updateNote(_ id: UUID, title: String, body: String, kind: NoteKind, tags: [String]) throws {
         guard let index = settingNotes.firstIndex(where: { $0.id == id }) else { return }
         var note = settingNotes[index]
 
@@ -141,8 +145,10 @@ extension ProjectDocument {
         // 제목은 바뀌었을 때만 목록 파일을 다시 쓴다.
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let newTitle = trimmed.isEmpty ? "제목 없음" : trimmed
-        if note.title != newTitle {
+        if note.title != newTitle || note.kind != kind || note.tags != tags {
             note.title = newTitle
+            note.kind = kind
+            note.tags = tags
             let old = settingNotes
             settingNotes[index] = note
             do { try saveNotesIndex() } catch { settingNotes = old; throw error }
