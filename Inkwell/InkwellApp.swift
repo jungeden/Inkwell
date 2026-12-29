@@ -27,6 +27,11 @@ struct InkwellApp: App {
         .commands {
             InkwellCommands()
         }
+
+        // 모양 설정 창 (⌘, 로 열린다). 서체·글자 크기·색·테마·노트 편집기 설정.
+        Settings {
+            AppearanceSettingsView()
+        }
     }
 }
 
@@ -43,6 +48,8 @@ struct InkwellCommands: Commands {
     @AppStorage("inkwell.focusMode") private var focusMode = false
     @AppStorage("inkwell.typewriterMode") private var typewriterMode = false
     @AppStorage("inkwell.highlightCharacters") private var highlightCharacters = true
+    // 하단 상태바 표시 여부 (WorkspaceView 와 같은 키)
+    @AppStorage("inkwell.showStatusBar") private var showStatusBar = true
 
     var body: some Commands {
 
@@ -91,11 +98,31 @@ struct InkwellCommands: Commands {
 
             Divider()
 
-            Button("인물 · 설정 노트") {
-                session?.toggleSidePanel(.story)
+            Button("인물 패널") {
+                session?.toggleSidePanel(.characters)
             }
             .keyboardShortcut("j", modifiers: [.command, .shift])
             .disabled(session?.document == nil)
+
+            Button("설정 노트 패널") {
+                session?.toggleSidePanel(.notes)
+            }
+            .keyboardShortcut("l", modifiers: [.command, .shift])
+            .disabled(session?.document == nil)
+
+            Button("빠른 열기 (노트·인물)…") {
+                session?.showQuickOpen = true
+            }
+            .keyboardShortcut("p")
+            .disabled(session?.document == nil)
+
+            Button("이전에 본 노트") { session?.goBackNote() }
+                .keyboardShortcut("[")
+                .disabled(session?.canGoBackNote != true)
+
+            Button("다음 노트") { session?.goForwardNote() }
+                .keyboardShortcut("]")
+                .disabled(session?.canGoForwardNote != true)
 
             Button("선택한 글을 인물로 추가") {
                 session?.addCharacterFromSelection()
@@ -105,11 +132,25 @@ struct InkwellCommands: Commands {
 
             Divider()
 
-            Button("인물 관계도…") {
-                session?.showRelations = true
+            Button("인물 관계도 패널") {
+                session?.toggleSidePanel(.relations)
             }
             .keyboardShortcut("r", modifiers: [.command, .shift])
             .disabled(session?.document == nil)
+
+            Divider()
+
+            // 화면 구성: 오른쪽 패널 / 하단 상태바 숨기기·보이기
+            Button("오른쪽 패널 숨기기 / 보이기") {
+                session?.toggleRightPanel()
+            }
+            .keyboardShortcut("r", modifiers: [.command, .option])
+            .disabled(session?.document == nil)
+
+            Toggle("하단 상태바 표시", isOn: $showStatusBar)
+                .keyboardShortcut("b", modifiers: [.command, .option])
+
+            Divider()
 
             Button("분석 · 점검 (문체 통계, 이름 표기)") {
                 session?.toggleSidePanel(.analysis)

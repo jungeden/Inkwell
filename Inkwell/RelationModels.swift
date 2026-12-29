@@ -5,7 +5,7 @@
 //  5단계: 인물 관계도의 데이터. 프로젝트 폴더의 relations.json 에 저장된다.
 //
 //   CharacterRelation   두 인물 사이의 관계 한 줄 (종류·방향·이름표·메모·유효 기간)
-//   RelationKind        관계 종류(가족·연인·친구·동맹·라이벌·적대·사제·기타)와 그래프에서의 색
+//   RelationKind        관계 종류(기본: 가족·연인·친구·동맹·라이벌·적대·사제·기타) — 추가·수정·삭제 가능, 색·점선 지정
 //   GraphPoint          관계도에서 인물 노드의 저장된 위치
 //   RelationsFile       relations.json 전체 구조
 //
@@ -19,51 +19,58 @@ import SwiftUI
 
 // MARK: - 관계 종류
 
-enum RelationKind: String, Codable, CaseIterable, Identifiable {
-    case family, romance, friend, ally, rival, enemy, mentor, other
+/// 관계 종류. 5단계 1.5차부터 "고정된 enum" 이 아니라 사용자가 추가·수정·삭제할 수 있는 데이터다.
+/// 프로젝트의 종류 목록은 relations.json 의 `kinds` 에 저장된다. (없으면 아래 `builtIns` 를 쓴다.)
+nonisolated struct RelationKind: Codable, Identifiable, Hashable {
 
-    var id: String { rawValue }
+    /// 안정적인 식별자. 기본 종류는 "family" 같은 고정 문자열, 새로 만든 종류는 UUID 문자열.
+    /// 관계(CharacterRelation)는 이 id 문자열로 종류를 가리킨다. (이름을 바꿔도 관계는 그대로 따라간다.)
+    var id: String
+    var label: String
+    /// 선 색. "#RRGGBB".
+    var colorHex: String
+    /// true 면 점선. 색을 구분하기 어려운 경우를 돕는다.
+    var isDashed: Bool
 
-    /// 모르는 값이 들어 있으면 .other 로 읽는다. (앞으로 종류가 바뀌어도 파일이 안 깨지게)
+    var color: Color { Color(hex: colorHex, fallback: Color(red: 0.5, green: 0.5, blue: 0.55)) }
+
+    init(id: String = UUID().uuidString, label: String, colorHex: String, isDashed: Bool = false) {
+        self.id = id
+        self.label = label
+        self.colorHex = colorHex
+        self.isDashed = isDashed
+    }
+
     init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        self = RelationKind(rawValue: raw) ?? .other
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.label = try c.decodeIfPresent(String.self, forKey: .label) ?? "종류"
+        self.colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "#808088"
+        self.isDashed = try c.decodeIfPresent(Bool.self, forKey: .isDashed) ?? false
     }
 
-    var label: String {
-        switch self {
-        case .family:  return "가족"
-        case .romance: return "연인·애정"
-        case .friend:  return "친구"
-        case .ally:    return "동맹·동료"
-        case .rival:   return "라이벌"
-        case .enemy:   return "적대"
-        case .mentor:  return "사제·후견"
-        case .other:   return "기타"
-        }
-    }
+    /// 종류가 하나도 남지 않거나, 지워진 종류를 가리키는 관계가 있을 때 대신 쓰는 종류의 id.
+    static let fallbackID = "other"
 
-    /// 그래프에서 선 색.
-    var color: Color {
-        switch self {
-        case .family:  return Color(red: 0.55, green: 0.40, blue: 0.25)
-        case .romance: return Color(red: 0.88, green: 0.30, blue: 0.50)
-        case .friend:  return Color(red: 0.20, green: 0.60, blue: 0.40)
-        case .ally:    return Color(red: 0.20, green: 0.45, blue: 0.85)
-        case .rival:   return Color(red: 0.90, green: 0.60, blue: 0.10)
-        case .enemy:   return Color(red: 0.80, green: 0.15, blue: 0.15)
-        case .mentor:  return Color(red: 0.55, green: 0.30, blue: 0.80)
-        case .other:   return Color(red: 0.50, green: 0.50, blue: 0.55)
-        }
-    }
+    /// 처음 프로젝트에 들어 있는 기본 종류 8가지. (1.5차 이전 버전의 종류와 id·색이 같다.)
+    static let builtIns: [RelationKind] = [
+        RelationKind(id: "family",  label: "가족",       colorHex: "#8C6640"),
+        RelationKind(id: "romance", label: "연인·애정",  colorHex: "#E04D80"),
+        RelationKind(id: "friend",  label: "친구",       colorHex: "#339966"),
+        RelationKind(id: "ally",    label: "동맹·동료",  colorHex: "#3373D9"),
+        RelationKind(id: "rival",   label: "라이벌",     colorHex: "#E6991A", isDashed: true),
+        RelationKind(id: "enemy",   label: "적대",       colorHex: "#CC2626", isDashed: true),
+        RelationKind(id: "mentor",  label: "사제·후견",  colorHex: "#8C4DCC"),
+        RelationKind(id: "other",   label: "기타",       colorHex: "#808088"),
+    ]
 
-    /// 적대·라이벌 관계는 점선으로 그려 색을 못 보는 경우에도 구분되게 한다.
-    var isDashed: Bool { self == .enemy || self == .rival }
+    /// 목록에 없는 id 를 위한 "알 수 없음" 표시용 종류. (목록이 비정상일 때도 화면이 깨지지 않게)
+    static let unknown = RelationKind(id: "unknown", label: "기타", colorHex: "#808088")
 }
 
 // MARK: - 관계
 
-struct CharacterRelation: Codable, Identifiable, Hashable {
+nonisolated struct CharacterRelation: Codable, Identifiable, Hashable {
 
     var id: UUID
 
@@ -71,7 +78,8 @@ struct CharacterRelation: Codable, Identifiable, Hashable {
     var fromID: UUID
     var toID: UUID
 
-    var kind: RelationKind
+    /// 관계 종류의 id (RelationKind.id). 종류 목록은 ProjectDocument.relationKinds.
+    var kind: String
 
     /// 선 위에 적는 짧은 이름표. (예: "몰래 흠모함", "스승", "배신")
     var label: String
@@ -88,7 +96,7 @@ struct CharacterRelation: Codable, Identifiable, Hashable {
     /// 관계가 끝나는(마지막으로 유효한) 챕터. nil 이면 끝까지.
     var endChapterID: UUID?
 
-    init(from fromID: UUID, to toID: UUID, kind: RelationKind = .other, label: String = "") {
+    init(from fromID: UUID, to toID: UUID, kind: String = RelationKind.fallbackID, label: String = "") {
         self.id = UUID()
         self.fromID = fromID
         self.toID = toID
@@ -105,7 +113,7 @@ struct CharacterRelation: Codable, Identifiable, Hashable {
         self.id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         self.fromID = try c.decode(UUID.self, forKey: .fromID)
         self.toID = try c.decode(UUID.self, forKey: .toID)
-        self.kind = try c.decodeIfPresent(RelationKind.self, forKey: .kind) ?? .other
+        self.kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? RelationKind.fallbackID
         self.label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
         self.note = try c.decodeIfPresent(String.self, forKey: .note) ?? ""
         self.directed = try c.decodeIfPresent(Bool.self, forKey: .directed) ?? false
@@ -124,7 +132,7 @@ struct CharacterRelation: Codable, Identifiable, Hashable {
 // MARK: - 저장 형식
 
 /// 관계도에서 노드의 위치. 화면 좌표가 아니라 "가상 평면" 좌표라서 창 크기·확대와 무관하다.
-struct GraphPoint: Codable, Hashable {
+nonisolated struct GraphPoint: Codable, Hashable {
     var x: Double
     var y: Double
 
@@ -133,8 +141,10 @@ struct GraphPoint: Codable, Hashable {
 }
 
 /// relations.json 의 전체 구조.
-struct RelationsFile: Codable {
+nonisolated struct RelationsFile: Codable {
     var schemaVersion: Int = 1
+    /// 사용자가 편집한 관계 종류 목록. nil(파일에 없음)이면 기본 종류를 쓴다. (1.5차에서 추가 — 옛 파일과 호환)
+    var kinds: [RelationKind]? = nil
     var relations: [CharacterRelation] = []
     /// 키는 인물 id(UUID 문자열).
     var positions: [String: GraphPoint] = [:]

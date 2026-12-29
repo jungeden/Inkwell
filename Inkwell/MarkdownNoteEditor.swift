@@ -25,10 +25,17 @@ extension NSAttributedString.Key {
 
 enum MarkdownStyler {
 
-    static let baseSize: CGFloat = 13
+    /// 기본 글자 속성. (서체·크기·색은 모양 설정의 NoteTheme 을 따른다.)
+    static func baseAttributes(_ theme: NoteTheme) -> [NSAttributedString.Key: Any] {
+        [.font: theme.font, .foregroundColor: theme.baseColor]
+    }
 
-    static var baseAttributes: [NSAttributedString.Key: Any] {
-        [.font: NSFont.systemFont(ofSize: baseSize), .foregroundColor: NSColor.labelColor]
+    /// 테마 글꼴에서 크기·굵기만 바꾼 글꼴. (서체 계열은 유지)
+    private static func variant(of theme: NoteTheme, size: CGFloat, bold: Bool = false, mono: Bool = false) -> NSFont {
+        if mono { return NSFont.monospacedSystemFont(ofSize: size, weight: bold ? .bold : .regular) }
+        var font = NSFontManager.shared.convert(theme.font, toSize: size)
+        if bold { font = NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask) }
+        return font
     }
 
     private static func rx(_ pattern: String, lines: Bool = true) -> NSRegularExpression {
@@ -47,19 +54,20 @@ enum MarkdownStyler {
 
     /// 저장소 전체에 서식을 (다시) 입힌다. 글자는 건드리지 않고 속성만 바꾼다.
     /// - Parameter resolve: [[이름]] 이 이미 있는 노트·인물인지 알려 주는 함수. (없으면 주황색으로 칠한다.)
-    static func apply(to storage: NSTextStorage, resolve: (String) -> LinkTarget) {
+    static func apply(to storage: NSTextStorage, theme: NoteTheme = .standard, resolve: (String) -> LinkTarget) {
         let length = storage.length
         let full = NSRange(location: 0, length: length)
 
         storage.beginEditing()
         defer { storage.endEditing() }
 
-        storage.setAttributes(baseAttributes, range: full)
+        storage.setAttributes(baseAttributes(theme), range: full)
         guard length > 0 else { return }
 
         let text = storage.string
-        let base = NSFont.systemFont(ofSize: baseSize)
-        let dim = NSColor.tertiaryLabelColor
+        let baseSize = theme.fontSize
+        let base = theme.font
+        let dim = theme.dimColor
 
         func each(_ regex: NSRegularExpression, _ body: (NSTextCheckingResult) -> Void) {
             regex.enumerateMatches(in: text, range: full) { match, _, _ in
@@ -70,16 +78,17 @@ enum MarkdownStyler {
         // 제목: 줄 전체를 굵고 크게, '#' 기호는 흐리게
         each(headingRx) { m in
             let level = m.range(at: 1).length
-            let sizes: [CGFloat] = [22, 18, 16, 14, 13, 13]
+            // 제목 크기는 기본 글자 크기의 배수 (1.7, 1.4, 1.2, 1.08, 1, 1배)
+            let scales: [CGFloat] = [1.7, 1.4, 1.2, 1.08, 1, 1]
             storage.addAttribute(.font,
-                                 value: NSFont.systemFont(ofSize: sizes[min(level, 6) - 1], weight: .bold),
+                                 value: variant(of: theme, size: baseSize * scales[min(level, 6) - 1], bold: true),
                                  range: m.range)
             storage.addAttribute(.foregroundColor, value: dim, range: m.range(at: 1))
         }
 
         // 인용
         each(quoteRx) { m in
-            storage.addAttribute(.foregroundColor, value: NSColor.secondaryLabelColor, range: m.range)
+            storage.addAttribute(.foregroundColor, value: theme.secondaryColor, range: m.range)
         }
 
         // 목록 기호
@@ -91,14 +100,12 @@ enum MarkdownStyler {
         each(checkedRx) { m in
             let rest = m.range(at: 1)
             storage.addAttributes([.strikethroughStyle: NSUnderlineStyle.single.rawValue,
-                                   .foregroundColor: NSColor.secondaryLabelColor], range: rest)
+                                   .foregroundColor: theme.secondaryColor], range: rest)
         }
 
         // 표: 칸이 맞아 보이도록 고정폭
         each(tableRx) { m in
-            storage.addAttribute(.font,
-                                 value: NSFont.monospacedSystemFont(ofSize: baseSize - 1, weight: .regular),
-                                 range: m.range)
+            storage.addAttribute(.font, value: variant(of: theme, size: baseSize - 1, mono: true), range: m.range)
         }
 
         // 가로줄
@@ -126,7 +133,7 @@ enum MarkdownStyler {
         // `코드`
         each(codeRx) { m in
             storage.addAttributes([
-                .font: NSFont.monospacedSystemFont(ofSize: baseSize - 1, weight: .regular),
+                .font: variant(of: theme, size: baseSize - 1, mono: true),
                 .backgroundColor: NSColor.quaternaryLabelColor
             ], range: m.range)
         }
@@ -152,6 +159,9 @@ final class NoteTextView: NSTextView {
 
     /// ⌘+클릭으로 [[링크]] 를 열 때 호출. 인자는 링크가 가리키는 이름.
     var onOpenLink: ((String) -> Void)?
+
+    /// `[[` 자동완성 후보를 돌려주는 함수. 인자는 지금까지 친 글자. (노트 제목 + 인물 이름·별칭)
+    var completionProvider: ((String) -> [String])?
 
     // 목록 줄: 들여쓰기, 기호, (체크박스), 내용
     private static let listRx = try! NSRegularExpression(
@@ -207,6 +217,75 @@ final class NoteTextView: NSTextView {
         setSelectedRange(NSRange(location: range.location + (prefix as NSString).length, length: range.length))
     }
 
+    // MARK: [[ 자동완성
+    //
+    // NSTextView 에 내장된 "완성(completion)" 팝업을 쓴다. `complete(nil)` 을 부르면 아래 세 메서드가 차례로 불린다.
+    //   rangeForUserCompletion  → 어디까지를 "치고 있는 단어"로 볼지 (직전 `[[` 뒤부터 커서까지)
+    //   completions(...)        → 후보 목록
+    //   insertCompletion(...)   → 고른 후보를 넣고, 엔터/탭으로 확정하면 닫는 `]]` 도 붙인다.
+
+    /// 커서 바로 앞이 `[[글자…` 꼴이면 그 글자(`[[` 제외) 범위를, 아니면 {NSNotFound,0}.
+    private func linkQueryRange() -> NSRange {
+        let ns = string as NSString
+        let caret = selectedRange().location
+        guard selectedRange().length == 0, caret >= 2 else { return NSRange(location: NSNotFound, length: 0) }
+
+        // 같은 줄 안에서 커서 앞으로 거슬러 올라가며 `[[` 를 찾는다. ] | 줄바꿈이 나오면 링크 바깥이다.
+        var i = caret
+        while i >= 2 {
+            let ch = ns.character(at: i - 1)
+            if ch == 0x5D /* ] */ || ch == 0x0A || ch == 0x7C /* | */ { break }
+            if ch == 0x5B, ns.character(at: i - 2) == 0x5B {
+                return NSRange(location: i, length: caret - i)
+            }
+            i -= 1
+        }
+        return NSRange(location: NSNotFound, length: 0)
+    }
+
+    /// 타이핑 직후 호출해서, `[[` 뒤라면 완성 팝업을 띄운다.
+    func triggerLinkCompletionIfNeeded() {
+        guard !hasMarkedText(), completionProvider != nil,
+              linkQueryRange().location != NSNotFound else { return }
+        complete(nil)
+    }
+
+    override var rangeForUserCompletion: NSRange {
+        let r = linkQueryRange()
+        return r.location == NSNotFound ? super.rangeForUserCompletion : r
+    }
+
+    override func completions(forPartialWordRange charRange: NSRange, indexOfSelectedItem index: UnsafeMutablePointer<Int>) -> [String]? {
+        guard linkQueryRange().location != NSNotFound, let provider = completionProvider else {
+            return super.completions(forPartialWordRange: charRange, indexOfSelectedItem: index)
+        }
+        let typed = (string as NSString).substring(with: charRange)
+        index.pointee = 0
+        return provider(typed)
+    }
+
+    override func insertCompletion(_ word: String, forPartialWordRange charRange: NSRange, movement: Int, isFinal flag: Bool) {
+        guard linkQueryRange().location != NSNotFound || flag else {
+            super.insertCompletion(word, forPartialWordRange: charRange, movement: movement, isFinal: flag)
+            return
+        }
+        // 팝업에서 방향키로 훑는 동안(isFinal == false)은 후보를 임시로 보여 주고, 확정될 때 `]]` 를 붙인다.
+        super.insertCompletion(word, forPartialWordRange: charRange, movement: movement, isFinal: flag)
+        guard flag else { return }
+
+        let confirmed = movement == NSTextMovement.return.rawValue || movement == NSTextMovement.tab.rawValue
+        guard confirmed else { return }
+
+        let ns = string as NSString
+        let end = selectedRange().location
+        let after = ns.length - end >= 2 ? ns.substring(with: NSRange(location: end, length: 2)) : ""
+        if after != "]]" {
+            insertText("]]", replacementRange: NSRange(location: end, length: 0))
+        } else {
+            setSelectedRange(NSRange(location: end + 2, length: 0))      // 이미 `]]` 가 있으면 그 뒤로 커서만 옮긴다.
+        }
+    }
+
     // MARK: 목록에서 엔터 → 다음 항목 자동 생성
 
     override func insertNewline(_ sender: Any?) {
@@ -256,6 +335,15 @@ struct MarkdownNoteEditor: NSViewRepresentable {
     var resolve: (String) -> LinkTarget
     var onOpenLink: (String) -> Void
 
+    /// 모양 설정의 "노트 편집기" 값 (서체·크기·색·배경).
+    var theme: NoteTheme = .standard
+
+    /// `[[` 자동완성 후보. 인자는 지금까지 친 글자, 결과는 후보 이름들.
+    var completionProvider: ((String) -> [String])? = nil
+
+    /// 목차를 눌렀을 때 이동할 위치. 값이 들어오면 그 위치로 커서·스크롤을 옮기고 바로 nil 로 비운다.
+    var jumpTo: Binding<NSRange?> = .constant(nil)
+
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
@@ -283,11 +371,14 @@ struct MarkdownNoteEditor: NSViewRepresentable {
         textView.isAutomaticTextReplacementEnabled = false
         textView.delegate = context.coordinator
         textView.onOpenLink = onOpenLink
+        textView.completionProvider = completionProvider
         textView.string = text
 
         context.coordinator.textView = textView
         context.coordinator.lastSignature = linkSignature
+        context.coordinator.lastTheme = theme
         context.coordinator.restyle(textView)
+        applyBackground(textView, theme: theme)
 
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
@@ -301,11 +392,17 @@ struct MarkdownNoteEditor: NSViewRepresentable {
         guard let textView = context.coordinator.textView else { return }
         context.coordinator.parent = self
         textView.onOpenLink = onOpenLink
+        textView.completionProvider = completionProvider
 
         // 조합 중에는 아무것도 건드리지 않는다.
         guard !textView.hasMarkedText() else { return }
 
         var needsStyle = false
+        if context.coordinator.lastTheme != theme {
+            context.coordinator.lastTheme = theme
+            applyBackground(textView, theme: theme)
+            needsStyle = true
+        }
         if textView.string != text {
             textView.string = text          // 바깥에서 본문이 바뀐 경우(체크박스 토글 등)
             needsStyle = true
@@ -315,12 +412,31 @@ struct MarkdownNoteEditor: NSViewRepresentable {
             needsStyle = true
         }
         if needsStyle { context.coordinator.restyle(textView) }
+
+        // 목차에서 온 이동 요청. (본문이 이미 맞춰진 뒤에 처리한다.)
+        if let target = jumpTo.wrappedValue {
+            let length = (textView.string as NSString).length
+            let loc = min(max(0, target.location), length)
+            let range = NSRange(location: loc, length: 0)
+            textView.setSelectedRange(range)
+            textView.scrollRangeToVisible(range)
+            textView.window?.makeFirstResponder(textView)
+            // 뷰 갱신 도중에 @State 를 바꾸지 않도록 다음 턴에 비운다.
+            DispatchQueue.main.async { jumpTo.wrappedValue = nil }
+        }
+    }
+
+    /// 배경색: 사용자 지정이 있으면 칠하고, 없으면 투명(시스템 기본)으로 둔다. 배경은 NoteEditor 쪽 .background 가 담당하므로 여기선 투명 유지.
+    private func applyBackground(_ tv: NSTextView, theme: NoteTheme) {
+        tv.drawsBackground = false
+        tv.insertionPointColor = theme.baseColor
     }
 
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: MarkdownNoteEditor
         weak var textView: NoteTextView?
         var lastSignature: Int?
+        var lastTheme: NoteTheme?
 
         init(_ parent: MarkdownNoteEditor) { self.parent = parent }
 
@@ -328,12 +444,26 @@ struct MarkdownNoteEditor: NSViewRepresentable {
             guard let tv = notification.object as? NSTextView else { return }
             parent.text = tv.string
             if !tv.hasMarkedText() { restyle(tv) }
+
+            // `[[` 를 방금 쳤다면 자동완성 팝업. (지우는 중이거나 조합 중이면 띄우지 않는다.)
+            if let noteView = tv as? NoteTextView, !tv.hasMarkedText(), !isDeleting {
+                DispatchQueue.main.async { [weak noteView] in noteView?.triggerLinkCompletionIfNeeded() }
+            }
+            isDeleting = false
+        }
+
+        /// 직전 변경이 글자 삭제였는지. (삭제할 때마다 팝업이 다시 뜨면 성가시다.)
+        private var isDeleting = false
+
+        func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+            isDeleting = (replacementString ?? "").isEmpty && affectedCharRange.length > 0
+            return true
         }
 
         func restyle(_ tv: NSTextView) {
             guard let storage = tv.textStorage else { return }
-            MarkdownStyler.apply(to: storage, resolve: parent.resolve)
-            tv.typingAttributes = MarkdownStyler.baseAttributes
+            MarkdownStyler.apply(to: storage, theme: parent.theme, resolve: parent.resolve)
+            tv.typingAttributes = MarkdownStyler.baseAttributes(parent.theme)
         }
     }
 }
@@ -349,6 +479,12 @@ struct MarkdownPreview: View {
     /// 체크박스를 눌렀을 때. 인자는 본문에서의 줄 번호(0부터).
     let onToggleCheckbox: (Int) -> Void
     let onOpenLink: (String) -> Void
+
+    /// 모양 설정의 노트 편집기 서체·크기·색. (미리보기도 같은 모양으로 보인다.)
+    var theme: NoteTheme = .standard
+
+    /// 제목 크기 배율 기준. (기본 13pt 일 때 제목 크기가 원래 값이 되도록)
+    private var scale: CGFloat { theme.fontSize / 13 }
 
     private enum Block {
         case heading(Int, String)
@@ -371,6 +507,8 @@ struct MarkdownPreview: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(8)
         }
+        .font(Font(theme.font as CTFont))
+        .foregroundStyle(Color(nsColor: theme.baseColor))
         .environment(\.openURL, OpenURLAction { url in
             guard url.scheme == "inkwell",
                   let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
@@ -390,7 +528,7 @@ struct MarkdownPreview: View {
         case .heading(let level, let content):
             let sizes: [CGFloat] = [24, 19, 16, 14, 13, 13]
             inline(content)
-                .font(.system(size: sizes[min(level, 6) - 1], weight: .bold))
+                .font(.system(size: sizes[min(level, 6) - 1] * scale, weight: .bold))
                 .padding(.top, level <= 2 ? 6 : 2)
 
         case .bullet(let depth, let content):
@@ -408,7 +546,7 @@ struct MarkdownPreview: View {
                 .buttonStyle(.plain)
                 inline(content)
                     .strikethrough(checked)
-                    .foregroundStyle(checked ? .secondary : .primary)
+                    .foregroundStyle(checked ? AnyShapeStyle(.secondary) : AnyShapeStyle(Color(nsColor: theme.baseColor)))
             }
 
         case .quote(let content):

@@ -9,7 +9,7 @@
 //   - 링크 해석     [[이름]] 이 노트인지 / 인물인지 / 아직 없는 것인지 판단
 //   - 백링크        "이 노트(인물)를 가리키는 노트·인물 메모" 목록
 //
-//  화면 코드는 여기에 없다. (화면: MarkdownNoteEditor.swift, StoryPanel.swift)
+//  화면 코드는 여기에 없다. (화면: MarkdownNoteEditor.swift, CharacterPanel.swift, NotePanel.swift)
 //
 
 import Foundation
@@ -18,7 +18,7 @@ import Foundation
 
 /// 설정 노트의 종류. 종류마다 아이콘과, 새 노트를 만들 때 미리 채워 주는 양식이 있다.
 /// notes.json 에는 rawValue 문자열로 저장된다. 모르는 값이 들어 있으면 .general 로 읽는다. (앞으로 종류가 바뀌어도 파일이 안 깨지게)
-enum NoteKind: String, Codable, CaseIterable, Identifiable {
+nonisolated enum NoteKind: String, Codable, CaseIterable, Identifiable {
     case general        // 일반
     case place          // 장소
     case organization   // 조직·세력
@@ -160,7 +160,7 @@ enum NoteKind: String, Codable, CaseIterable, Identifiable {
 // MARK: - [[위키 링크]]
 
 /// 본문에서 찾은 링크 하나.
-struct WikiLink {
+nonisolated struct WikiLink {
     /// `[[` 부터 `]]` 까지 전체 범위.
     let range: NSRange
     /// 가리키는 이름 (앞뒤 공백 제거).
@@ -169,7 +169,7 @@ struct WikiLink {
     let label: String
 }
 
-enum WikiLinks {
+nonisolated enum WikiLinks {
 
     /// [[이름]] 또는 [[이름|표시]]. 이름·표시에는 대괄호·줄바꿈이 들어갈 수 없다.
     private static let regex = try! NSRegularExpression(
@@ -200,14 +200,14 @@ enum WikiLinks {
 // MARK: - 링크 해석
 
 /// [[이름]] 이 가리키는 대상.
-enum LinkTarget: Equatable {
+nonisolated enum LinkTarget: Equatable {
     case note(UUID)
     case character(UUID)
     case missing(String)       // 같은 이름의 노트·인물이 아직 없다
 }
 
 /// 링크의 출처(백링크 목록의 한 줄).
-struct Backlink: Identifiable, Hashable {
+nonisolated struct Backlink: Identifiable, Hashable {
     enum Source: Hashable {
         case note(UUID)
         case character(UUID)
@@ -222,7 +222,7 @@ extension ProjectDocument {
     /// [[이름]] 을 해석한다. 노트 제목을 먼저, 없으면 인물의 이름·별칭·가명을 본다. (대소문자 무시)
     func resolveLink(_ target: String) -> LinkTarget {
         let key = target.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if let note = settingNotes.first(where: { $0.title.lowercased() == key }) {
+        if let note = settingNotes.first(where: { $0.allTerms.contains { $0.lowercased() == key } }) {
             return .note(note.id)
         }
         if let character = characters.first(where: { $0.allTerms.contains { $0.lowercased() == key } }) {
@@ -277,6 +277,42 @@ extension ProjectDocument {
         var result: [(label: String, target: LinkTarget)] = []
         for link in WikiLinks.links(in: body) where seen.insert(link.target.lowercased()).inserted {
             result.append((label: link.target, target: resolveLink(link.target)))
+        }
+        return result
+    }
+}
+
+
+// MARK: - 노트 목차 (5단계 1.5차)
+
+/// 마크다운 제목 줄(# ~ ######)을 모아 목차를 만든다.
+nonisolated enum NoteOutline {
+
+    struct Heading: Identifiable {
+        let id: Int                 // 등장 순서
+        let level: Int              // 1...6
+        let title: String
+        let location: Int           // 본문(NSString) 안의 줄 시작 위치 — 목차를 눌렀을 때 이동할 곳
+    }
+
+    static func headings(in body: String) -> [Heading] {
+        let ns = body as NSString
+        var result: [Heading] = []
+        var inFence = false         // ``` 코드 블록 안의 # 는 제목이 아니다.
+        ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length), options: [.byLines, .substringNotRequired]) { _, lineRange, _, _ in
+            let line = ns.substring(with: lineRange)
+            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") { inFence.toggle(); return }
+            guard !inFence else { return }
+
+            var level = 0
+            for ch in line { if ch == "#" { level += 1 } else { break } }
+            guard (1...6).contains(level) else { return }
+            let rest = line.dropFirst(level)
+            // "#태그" 처럼 # 뒤에 공백이 없으면 제목이 아니다.
+            guard rest.first == " " || rest.first == "\t" else { return }
+            let title = rest.trimmingCharacters(in: .whitespaces)
+            guard !title.isEmpty else { return }
+            result.append(Heading(id: result.count, level: level, title: title, location: lineRange.location))
         }
         return result
     }

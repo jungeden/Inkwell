@@ -17,7 +17,7 @@
 
 import Foundation
 
-struct TextStats: Equatable {
+nonisolated struct TextStats: Equatable {
 
     /// 공백 포함 글자 수 (줄바꿈 제외).
     var charsWithSpaces: Int = 0

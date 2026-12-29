@@ -20,7 +20,7 @@ import AppKit
 
 // MARK: - 형식 / 범위 / 옵션
 
-enum ExportFormat: String, CaseIterable, Identifiable {
+nonisolated enum ExportFormat: String, CaseIterable, Identifiable {
     case markdown
     case text
     case chapterFiles
@@ -65,26 +65,26 @@ enum ExportFormat: String, CaseIterable, Identifiable {
     }
 }
 
-enum ExportScope: Equatable {
+nonisolated enum ExportScope: Equatable {
     case project
     case volume(UUID)
     case currentChapter
 }
 
-struct ExportOptions {
+nonisolated struct ExportOptions {
     var includeVolumeTitles = true
     var includeChapterTitles = true
     var author = ""
 }
 
-struct ExportChapter {
+nonisolated struct ExportChapter {
     let title: String
     let volumeTitle: String
     let text: String
 }
 
 /// 내보낼 책 한 권 분량.
-struct ExportBook {
+nonisolated struct ExportBook {
     let title: String
     let chapters: [ExportChapter]
 
@@ -92,7 +92,7 @@ struct ExportBook {
     var hasVolumes: Bool { chapters.contains { !$0.volumeTitle.isEmpty } }
 }
 
-enum ExportError: LocalizedError {
+nonisolated enum ExportError: LocalizedError {
     case failed(String)
 
     var errorDescription: String? {
@@ -104,7 +104,7 @@ enum ExportError: LocalizedError {
 
 // MARK: - 만들기
 
-enum ExportBuilder {
+nonisolated enum ExportBuilder {
 
     // MARK: 공통 도우미
 

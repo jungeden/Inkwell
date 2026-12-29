@@ -24,7 +24,7 @@
 
 import Foundation
 
-struct TextMatcher {
+nonisolated struct TextMatcher {
 
     // MARK: 입력
 

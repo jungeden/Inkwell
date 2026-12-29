@@ -53,7 +53,7 @@ enum CharacterPalette {
 
 /// 하이라이트 계산에 필요한 정보만 뽑은 값. (메모 내용은 하이라이트와 무관하다.)
 /// Equatable 이라서 "이름·별칭·색이 실제로 바뀌었을 때만" 다시 계산하도록 비교하는 데 쓴다.
-struct CharacterSpec: Equatable {
+nonisolated struct CharacterSpec: Equatable {
     let id: UUID
     let terms: [String]
     let colorIndex: Int
@@ -70,14 +70,14 @@ struct CharacterSpec: Equatable {
 }
 
 /// 본문에서 찾은 인물 이름 한 군데.
-struct CharacterMatch {
+nonisolated struct CharacterMatch {
     let range: NSRange
     let characterID: UUID
 }
 
 // MARK: - 찾기
 
-enum CharacterHighlighter {
+nonisolated enum CharacterHighlighter {
 
     static func findMatches(in text: String, specs: [CharacterSpec]) -> [CharacterMatch] {
         let ns = text as NSString

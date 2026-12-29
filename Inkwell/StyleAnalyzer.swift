@@ -19,13 +19,13 @@
 import Foundation
 
 /// 순위표 한 줄.
-struct Tally: Identifiable {
+nonisolated struct Tally: Identifiable {
     let key: String
     let count: Int
     var id: String { key }
 }
 
-struct StyleStats {
+nonisolated struct StyleStats {
     /// 공백을 뺀 글자 수.
     var characters = 0
     var paragraphs = 0
@@ -44,7 +44,7 @@ struct StyleStats {
 }
 
 /// 챕터별 표의 한 줄.
-struct ChapterStyleRow: Identifiable {
+nonisolated struct ChapterStyleRow: Identifiable {
     let id: UUID
     let title: String
     let characters: Int
@@ -53,12 +53,12 @@ struct ChapterStyleRow: Identifiable {
     let dialogueRatio: Double
 }
 
-struct StyleReport {
+nonisolated struct StyleReport {
     var overall: StyleStats
     var rows: [ChapterStyleRow]
 }
 
-enum StyleAnalyzer {
+nonisolated enum StyleAnalyzer {
 
     static let bucketLabels = ["20자 이하", "21~40자", "41~80자", "81자 이상"]
 

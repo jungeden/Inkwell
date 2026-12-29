@@ -65,11 +65,11 @@ extension ProjectDocument {
         try encoder.encode(value).write(to: file, options: .atomic)
     }
 
-    private func saveCharacters() throws {
+    func saveCharacters() throws {
         try writeJSON(CharactersFile(schemaVersion: 1, characters: characters), to: charactersURL)
     }
 
-    private func saveNotesIndex() throws {
+    func saveNotesIndex() throws {
         try writeJSON(NotesIndexFile(schemaVersion: 1, notes: settingNotes), to: notesIndexURL)
     }
 
@@ -134,7 +134,8 @@ extension ProjectDocument {
     }
 
     /// 제목·종류·태그·본문을 함께 저장한다. (편집창이 디바운스로 호출)
-    func updateNote(_ id: UUID, title: String, body: String, kind: NoteKind, tags: [String]) throws {
+    func updateNote(_ id: UUID, title: String, body: String, kind: NoteKind, tags: [String],
+                    aliases: [String], folder: String) throws {
         guard let index = settingNotes.firstIndex(where: { $0.id == id }) else { return }
         var note = settingNotes[index]
 
@@ -145,14 +146,27 @@ extension ProjectDocument {
         // 제목은 바뀌었을 때만 목록 파일을 다시 쓴다.
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let newTitle = trimmed.isEmpty ? "제목 없음" : trimmed
-        if note.title != newTitle || note.kind != kind || note.tags != tags {
+        let newFolder = folder.trimmingCharacters(in: .whitespacesAndNewlines)
+        if note.title != newTitle || note.kind != kind || note.tags != tags
+            || note.aliases != aliases || note.folder != newFolder {
             note.title = newTitle
             note.kind = kind
             note.tags = tags
+            note.aliases = aliases
+            note.folder = newFolder
             let old = settingNotes
             settingNotes[index] = note
             do { try saveNotesIndex() } catch { settingNotes = old; throw error }
         }
+    }
+
+    /// 고정(즐겨찾기) 켜기/끄기.
+    func setNotePinned(_ id: UUID, pinned: Bool) throws {
+        guard let index = settingNotes.firstIndex(where: { $0.id == id }),
+              settingNotes[index].pinned != pinned else { return }
+        let old = settingNotes
+        settingNotes[index].pinned = pinned
+        do { try saveNotesIndex() } catch { settingNotes = old; throw error }
     }
 
     func readNote(_ note: SettingNote) -> String {

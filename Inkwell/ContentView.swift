@@ -5,7 +5,7 @@
 //  창 하나의 최상위 화면들.
 //   WindowRoot    : 창 하나의 뿌리. 이 창의 EditorSession 을 만들고 하위 화면에 나눠 준다.
 //   WelcomeView   : 프로젝트가 없을 때의 첫 화면
-//   WorkspaceView : 챕터 사이드바 + 에디터 + 상태바 + (오른쪽) 검색/이전 버전/인물·설정 패널
+//   WorkspaceView : 챕터 사이드바 + 에디터 + 상태바(숨김 가능) + (오른쪽, 크기 조절·숨김 가능) 검색/이전 버전/인물/설정 노트/관계도/분석 패널
 //
 //  View 는 "그리기"만 담당하고, 실제 처리는 EditorSession / ProjectDocument 에 맡긴다.
 //
@@ -90,31 +90,51 @@ struct WorkspaceView: View {
     // 인물 이름 하이라이트 (기본 켜짐).
     @AppStorage("inkwell.highlightCharacters") private var highlightCharacters = true
 
+    // 모양 설정(서체·크기·색). 바뀌면 에디터가 즉시 다시 그려진다.
+    @ObservedObject private var appearance = AppearanceSettings.shared
+
+    // 오른쪽 패널 너비 (모든 창 공유, 재실행 후에도 유지) / 하단 상태바 표시 여부.
+    @AppStorage("inkwell.panelWidth") private var panelWidth: Double = 380
+    @AppStorage("inkwell.showStatusBar") private var showStatusBar = true
+
+    /// 패널 가장자리를 끌기 시작할 때의 너비.
+    @State private var dragStartWidth: Double?
+
     /// "새 권 만들기" 알림창의 입력값.
     @State private var newVolumeTitle = ""
+
+    /// 오른쪽 패널 너비 한계. 너무 좁으면 쓸 수 없고, 너무 넓으면 에디터가 사라진다.
+    private let minPanelWidth: Double = 300
+    private let maxPanelWidth: Double = 760
 
     var body: some View {
         NavigationSplitView {
             ChapterSidebar()
                 .navigationSplitViewColumnWidth(min: 200, ideal: 250, max: 360)
         } detail: {
+          // 창이 좁아져도 에디터 열이 최소 폭(360pt)을 지키도록, 패널 너비를 남는 공간 안으로 줄여서 쓴다.
+          GeometryReader { geo in
             HStack(spacing: 0) {
                 editorColumn
+                    .frame(minWidth: 360)
 
-                // 오른쪽 패널 (검색 / 이전 버전 / 인물·설정)
+                // 오른쪽 패널 (검색 / 이전 버전 / 인물 / 설정 노트 / 관계도 / 분석). 왼쪽 가장자리를 끌면 너비가 바뀐다.
                 if let panel = session.sidePanel {
-                    Divider()
+                    panelResizeHandle
                     Group {
                         switch panel {
-                        case .search:  SearchPanel()
-                        case .history: HistoryPanel()
-                        case .story:   StoryPanel()
-                        case .analysis: AnalysisPanel()
+                        case .search:     SearchPanel()
+                        case .history:    HistoryPanel()
+                        case .characters: CharacterPanel()
+                        case .notes:      NotePanel()
+                        case .relations:  RelationPanel()
+                        case .analysis:   AnalysisPanel()
                         }
                     }
-                    .frame(width: panel == .search || panel == .history ? 340 : 380)
+                    .frame(width: CGFloat(min(clampedPanelWidth, max(minPanelWidth, Double(geo.size.width) - 360))))
                 }
             }
+          }
         }
         .navigationTitle(windowTitle)
         .toolbar {
@@ -129,12 +149,17 @@ struct WorkspaceView: View {
                 }
                 .help("프로젝트 전체 검색 / 바꾸기 (⇧⌘F)")
 
-                Button { session.toggleSidePanel(.story) } label: {
-                    Label("인물·설정", systemImage: "person.2")
+                Button { session.toggleSidePanel(.characters) } label: {
+                    Label("인물", systemImage: "person.2")
                 }
-                .help("인물 · 설정 노트 (⇧⌘J)")
+                .help("인물 (⇧⌘J)")
 
-                Button { session.showRelations = true } label: {
+                Button { session.toggleSidePanel(.notes) } label: {
+                    Label("설정 노트", systemImage: "note.text")
+                }
+                .help("설정 노트 (⇧⌘L) · 빠른 열기 ⌘P")
+
+                Button { session.toggleSidePanel(.relations) } label: {
                     Label("관계도", systemImage: "point.3.connected.trianglepath.dotted")
                 }
                 .help("인물 관계도 (⇧⌘R)")
@@ -158,6 +183,27 @@ struct WorkspaceView: View {
                     Label("프로젝트 설정", systemImage: "gearshape")
                 }
                 .help("프로젝트 설정")
+
+                // 서체·크기·색 같은 "모양 설정" (앱 전체 공통, ⌘,)
+                SettingsLink {
+                    Label("모양 설정", systemImage: "textformat.size")
+                }
+                .help("서체 · 글자 크기 · 색 · 테마 (⌘,)")
+
+                // 오른쪽 패널 / 하단 상태바 숨기기·보이기
+                Menu {
+                    Button(session.sidePanel == nil ? "오른쪽 패널 보이기" : "오른쪽 패널 숨기기") {
+                        session.toggleRightPanel()
+                    }
+                    Button(showStatusBar ? "하단 상태바 숨기기" : "하단 상태바 보이기") {
+                        showStatusBar.toggle()
+                    }
+                    Divider()
+                    Button("오른쪽 패널 너비 초기화") { panelWidth = 380 }
+                } label: {
+                    Label("화면 구성", systemImage: "sidebar.right")
+                }
+                .help("오른쪽 패널(⌥⌘R) · 하단 상태바(⌥⌘B) 숨기기/보이기")
             }
         }
         .sheet(isPresented: $session.showSettings) {
@@ -166,8 +212,8 @@ struct WorkspaceView: View {
         .sheet(isPresented: $session.showExport) {
             ExportSheet().environmentObject(session)
         }
-        .sheet(isPresented: $session.showRelations) {
-            RelationGraphSheet().environmentObject(session)
+        .sheet(isPresented: $session.showQuickOpen) {
+            QuickOpenSheet().environmentObject(session)
         }
         .alert("새 권 만들기", isPresented: $session.showNewVolumePrompt) {
             TextField("권 이름 (예: 1권, 제2부)", text: $newVolumeTitle)
@@ -177,6 +223,36 @@ struct WorkspaceView: View {
             }
             Button("취소", role: .cancel) { newVolumeTitle = "" }
         }
+    }
+
+    // MARK: 오른쪽 패널 크기 조절
+
+    private var clampedPanelWidth: Double { min(max(panelWidth, minPanelWidth), maxPanelWidth) }
+
+    /// 패널 왼쪽 가장자리의 "끌어서 너비 바꾸기" 손잡이. 눈에 띄는 선은 1pt 이고, 잡기 쉽도록 보이지 않는 영역을 넓게 둔다.
+    private var panelResizeHandle: some View {
+        Divider()
+            .overlay(
+                Rectangle()
+                    .fill(Color.clear)
+                    .frame(width: 9)
+                    .contentShape(Rectangle())
+                    .onHover { inside in
+                        if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { value in
+                                if dragStartWidth == nil { dragStartWidth = clampedPanelWidth }
+                                // 왼쪽으로 끌수록(translation < 0) 패널이 넓어진다.
+                                let proposed = (dragStartWidth ?? clampedPanelWidth) - value.translation.width
+                                panelWidth = min(max(proposed, minPanelWidth), maxPanelWidth)
+                            }
+                            .onEnded { _ in dragStartWidth = nil }
+                    )
+                    .help("끌어서 패널 너비 조절 (더블클릭: 기본 너비)")
+                    .onTapGesture(count: 2) { panelWidth = 380 }
+            )
     }
 
     /// 창 제목: "작품 제목 — 챕터 제목"
@@ -202,14 +278,17 @@ struct WorkspaceView: View {
                            pendingSelection: $session.pendingSelection,
                            focusMode: focusMode,
                            typewriterMode: typewriterMode,
+                           appearance: appearance.values,
                            onEdit: { session.textEdited() },
                            characters: (session.document?.characters ?? []).map { CharacterSpec($0) },
                            highlightEnabled: highlightCharacters,
                            onSelection: { session.currentSelection = $0 },
                            onCaretCharacter: { session.caretMoved(onto: $0) },
                            onMentionCounts: { session.updateMentionCounts($0) })
-                Divider()
-                StatusBarView()
+                if showStatusBar {
+                    Divider()
+                    StatusBarView()
+                }
             }
         }
     }

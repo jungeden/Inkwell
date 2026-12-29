@@ -264,6 +264,16 @@ struct SettingNote: Codable, Identifiable, Hashable {
     /// 태그. 목록 검색에서 제목과 함께 찾는다. (저장할 때는 '#' 없이 단어만 둔다.)
     var tags: [String]
 
+    /// 별칭. [[링크]] 해석과 "본문에서 언급된 곳 찾기"에서 제목과 똑같이 취급한다. (1.5차)
+    var aliases: [String]
+
+    /// 고정(즐겨찾기). 목록 맨 위 "고정" 구역에 모인다. (1.5차)
+    var pinned: Bool
+
+    /// 폴더 이름. 빈 문자열이면 폴더 없음. 폴더는 별도 객체가 아니라 노트가 가진 글자일 뿐이라
+    /// 같은 이름을 쓰는 노트들이 자동으로 한 폴더가 된다. (1.5차)
+    var folder: String
+
     init(title: String, kind: NoteKind = .general) {
         let newID = UUID()
         self.id = newID
@@ -271,6 +281,9 @@ struct SettingNote: Codable, Identifiable, Hashable {
         self.fileName = "\(newID.uuidString).md"
         self.kind = kind
         self.tags = []
+        self.aliases = []
+        self.pinned = false
+        self.folder = ""
     }
 
     init(from decoder: Decoder) throws {
@@ -281,7 +294,13 @@ struct SettingNote: Codable, Identifiable, Hashable {
         self.fileName = try c.decodeIfPresent(String.self, forKey: .fileName) ?? "\(newID.uuidString).md"
         self.kind = try c.decodeIfPresent(NoteKind.self, forKey: .kind) ?? .general
         self.tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        self.aliases = try c.decodeIfPresent([String].self, forKey: .aliases) ?? []
+        self.pinned = try c.decodeIfPresent(Bool.self, forKey: .pinned) ?? false
+        self.folder = try c.decodeIfPresent(String.self, forKey: .folder) ?? ""
     }
+
+    /// 제목과 별칭 전부. (링크 해석·언급 찾기용)
+    var allTerms: [String] { [title] + aliases }
 }
 
 /// notes.json 의 전체 구조.

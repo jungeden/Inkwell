@@ -42,16 +42,44 @@ final class EditorSession: ObservableObject {
     /// nil 이 아니면 오류 알림창이 뜬다.
     @Published var errorMessage: String?
 
-    /// 오른쪽에 열린 패널 (검색 / 이전 버전 / 인물·설정).
-    @Published var sidePanel: SidePanel?
+    /// 오른쪽에 열린 패널 (검색 / 이전 버전 / 인물 / 설정 노트 / 관계도 / 분석). nil 이면 패널이 숨겨진 상태.
+    @Published var sidePanel: SidePanel? {
+        didSet { if let sidePanel { lastSidePanel = sidePanel } }
+    }
+
+    /// 마지막으로 열었던 패널. "오른쪽 패널 숨기기/보이기"(⌥⌘R)가 숨기기 전 패널을 되살리는 데 쓴다.
+    private(set) var lastSidePanel: SidePanel = .characters
 
     /// 알림창에 띄울 "성공/안내" 메시지. (오류는 errorMessage)
     @Published var infoMessage: String?
 
-    // --- 인물·설정 패널 상태 ---
-    @Published var storyTab: StoryTab = .characters
+    // --- 인물 / 설정 노트 패널 상태 ---
     @Published var selectedCharacterID: UUID?
-    @Published var selectedNoteID: UUID?
+
+    /// 지금 열린 설정 노트. 바뀔 때마다 뒤로/앞으로 기록과 "최근 노트" 목록이 갱신된다.
+    @Published var selectedNoteID: UUID? {
+        didSet { noteSelectionChanged(from: oldValue) }
+    }
+
+    /// 노트 이동 기록. (브라우저의 뒤로/앞으로와 같다. 가장 최근 것이 배열의 끝)
+    @Published private(set) var noteBackStack: [UUID] = []
+    @Published private(set) var noteForwardStack: [UUID] = []
+
+    /// 최근에 연 노트 (가장 최근이 앞). 최대 `recentNoteLimit` 개.
+    @Published private(set) var recentNoteIDs: [UUID] = []
+    private let recentNoteLimit = 8
+
+    /// 뒤로/앞으로 이동 중에는 기록을 새로 쌓지 않기 위한 표시.
+    private var isNavigatingNotes = false
+
+    /// 빠른 열기(⌘P) 시트 표시 여부.
+    @Published var showQuickOpen = false
+
+    /// 관계도 패널의 화면 상태 (선택, 시점 슬라이더, 숨긴 종류 …). 패널을 닫았다 열어도 유지된다.
+    let relationView = RelationViewState()
+
+    /// "관계 세부 설정" 별도 창. 처음 열 때 만들고 이후 재사용한다.
+    private var relationDetailWindow: NSWindow?
 
     /// 지금 커서가 놓인 인물 이름의 주인. 커서가 인물 이름 위에 있지 않으면 nil. (상태바 칩에 표시)
     @Published private(set) var caretCharacterID: UUID?
@@ -78,9 +106,6 @@ final class EditorSession: ObservableObject {
     /// 내보내기 설정창 표시 여부.
     @Published var showExport = false
 
-    /// 5단계: 인물 관계도 창 표시 여부.
-    @Published var showRelations = false
-
     /// 에디터의 현재 선택 범위. 화면을 다시 그릴 필요가 없으므로 @Published 가 아니다.
     /// ("선택한 글을 인물로 추가", "선택한 글을 메모로 보내기"에서 읽는다.)
     var currentSelection = NSRange(location: 0, length: 0)
@@ -101,7 +126,9 @@ final class EditorSession: ObservableObject {
     enum SidePanel {
         case search
         case history
-        case story
+        case characters    // 인물 (5단계 1.5차에서 설정 노트와 분리)
+        case notes         // 설정 노트
+        case relations     // 인물 관계도 (오른쪽 패널로 이동)
         case analysis      // 4단계: 문체 통계 · 일관성 점검 · 등장 현황
     }
 
@@ -109,11 +136,6 @@ final class EditorSession: ObservableObject {
         case style
         case check
         case appearance
-    }
-
-    enum StoryTab {
-        case characters
-        case notes
     }
 
     /// 메모 앱으로 보낼 대상.
@@ -197,6 +219,7 @@ final class EditorSession: ObservableObject {
     }
 
     private func windowWillClose() {
+        closeRelationDetail()
         leaveCurrentChapter()
         document?.flushStats()
         document?.unregister(self)
@@ -514,6 +537,11 @@ final class EditorSession: ObservableObject {
         sidePanel = (sidePanel == panel) ? nil : panel
     }
 
+    /// 오른쪽 패널 전체를 숨기거나, 숨기기 전에 보던 패널을 다시 보인다. (⌥⌘R)
+    func toggleRightPanel() {
+        sidePanel = (sidePanel == nil) ? lastSidePanel : nil
+    }
+
     /// 검색 결과를 눌렀을 때: 해당 챕터로 이동해서 일치한 글자를 선택한다.
     func openHit(_ hit: SearchHit) {
         openRange(chapterID: hit.chapterID, range: NSRange(location: hit.location, length: hit.length))
@@ -600,8 +628,7 @@ final class EditorSession: ObservableObject {
 
     /// 인물·설정 패널을 열고(이미 열려 있으면 그대로 두고) 특정 인물을 고른다.
     func openStory(characterID: UUID?) {
-        sidePanel = .story
-        storyTab = .characters
+        sidePanel = .characters
         if let characterID { selectedCharacterID = characterID }
     }
 
@@ -610,7 +637,7 @@ final class EditorSession: ObservableObject {
         if caretCharacterID != characterID { caretCharacterID = characterID }
 
         // 인물 패널이 열려 있으면 그 인물의 메모를 바로 보여 준다. (이름을 눌러 보면 설정이 뜨는 기능)
-        if let characterID, sidePanel == .story, storyTab == .characters,
+        if let characterID, sidePanel == .characters,
            selectedCharacterID != characterID {
             selectedCharacterID = characterID
         }
@@ -676,9 +703,36 @@ final class EditorSession: ObservableObject {
         }
     }
 
-    func saveNote(_ id: UUID, title: String, body: String, kind: NoteKind, tags: [String]) {
+    func saveNote(_ id: UUID, title: String, body: String, kind: NoteKind, tags: [String],
+                  aliases: [String], folder: String) {
         guard let doc = document else { return }
-        run { try doc.updateNote(id, title: title, body: body, kind: kind, tags: tags) }
+        run { try doc.updateNote(id, title: title, body: body, kind: kind, tags: tags,
+                                 aliases: aliases, folder: folder) }
+    }
+
+    func setNotePinned(_ id: UUID, pinned: Bool) {
+        guard let doc = document else { return }
+        run { try doc.setNotePinned(id, pinned: pinned) }
+    }
+
+    /// 노트 제목을 바꾼 뒤 호출한다. 다른 노트·인물 메모의 [[옛 제목]] 을 새 제목으로 고치고, 고친 곳이 있으면 안내한다.
+    func renameNoteLinks(noteID: UUID, from oldTitle: String, to newTitle: String) {
+        guard let doc = document else { return }
+        run {
+            let n = try doc.renameLinks(from: oldTitle, to: newTitle, excluding: noteID)
+            if n > 0 { infoMessage = "'\(oldTitle)' 을(를) 가리키던 [[링크]] \(n)곳을 '\(newTitle)' 으로 고쳤습니다." }
+        }
+    }
+
+    /// 노트 제목·별칭이 본문에서 언급된 곳을 검색 패널로 찾는다.
+    func findInProject(noteID: UUID) {
+        guard let doc = document, let pattern = doc.mentionPattern(forNote: noteID) else { return }
+        searchQuery = pattern
+        searchReplacement = ""
+        searchUseRegex = true
+        searchIgnoreCase = true
+        sidePanel = .search
+        runSearch()
     }
 
     /// 노트 본문의 [[링크]] 를 ⌘+클릭(또는 미리보기에서 클릭)했을 때.
@@ -688,23 +742,123 @@ final class EditorSession: ObservableObject {
         run {
             switch doc.resolveLink(target) {
             case .note(let id):
-                sidePanel = .story; storyTab = .notes; selectedNoteID = id
+                sidePanel = .notes; selectedNoteID = id
             case .character(let id):
-                sidePanel = .story; storyTab = .characters; selectedCharacterID = id
+                sidePanel = .characters; selectedCharacterID = id
             case .missing(let name):
                 let id = try doc.addNote(title: name, kind: .general)
-                sidePanel = .story; storyTab = .notes; selectedNoteID = id
+                sidePanel = .notes; selectedNoteID = id
             }
         }
     }
 
     /// 백링크 목록의 항목을 눌렀을 때.
     func openBacklink(_ backlink: Backlink) {
-        sidePanel = .story
         switch backlink.source {
-        case .note(let id):      storyTab = .notes; selectedNoteID = id
-        case .character(let id): storyTab = .characters; selectedCharacterID = id
+        case .note(let id):      sidePanel = .notes; selectedNoteID = id
+        case .character(let id): sidePanel = .characters; selectedCharacterID = id
         }
+    }
+
+    // MARK: - 노트 이동 기록 · 최근 노트 (5단계 1.5차)
+
+    /// selectedNoteID 가 바뀔 때마다 불린다. (didSet)
+    private func noteSelectionChanged(from old: UUID?) {
+        guard old != selectedNoteID else { return }
+
+        // 최근 노트: 이미 있으면 빼고 맨 앞에 넣는다.
+        if let id = selectedNoteID {
+            recentNoteIDs.removeAll { $0 == id }
+            recentNoteIDs.insert(id, at: 0)
+            if recentNoteIDs.count > recentNoteLimit {
+                recentNoteIDs.removeLast(recentNoteIDs.count - recentNoteLimit)
+            }
+        }
+
+        // 뒤로/앞으로 이동 중이 아니면: 떠나온 노트를 뒤로 스택에 쌓고, 앞으로 스택은 비운다.
+        guard !isNavigatingNotes else { return }
+        if let old, noteBackStack.last != old { noteBackStack.append(old) }
+        if !noteForwardStack.isEmpty { noteForwardStack.removeAll() }
+    }
+
+    /// 지워진 노트 id 는 건너뛰기 위한 확인.
+    private func noteExists(_ id: UUID) -> Bool {
+        document?.settingNotes.contains(where: { $0.id == id }) ?? false
+    }
+
+    var canGoBackNote: Bool { noteBackStack.contains(where: noteExists) }
+    var canGoForwardNote: Bool { noteForwardStack.contains(where: noteExists) }
+
+    func goBackNote() {
+        while let id = noteBackStack.popLast() {
+            guard noteExists(id) else { continue }
+            if let current = selectedNoteID { noteForwardStack.append(current) }
+            isNavigatingNotes = true
+            selectedNoteID = id
+            isNavigatingNotes = false
+            return
+        }
+    }
+
+    func goForwardNote() {
+        while let id = noteForwardStack.popLast() {
+            guard noteExists(id) else { continue }
+            if let current = selectedNoteID { noteBackStack.append(current) }
+            isNavigatingNotes = true
+            selectedNoteID = id
+            isNavigatingNotes = false
+            return
+        }
+    }
+
+    /// "최근 노트" 메뉴에서 고르거나 빠른 열기에서 노트를 고를 때.
+    func openNote(_ id: UUID) {
+        sidePanel = .notes
+        selectedNoteID = id
+    }
+
+    /// 빠른 열기에서 인물을 고를 때.
+    func openCharacter(_ id: UUID) {
+        sidePanel = .characters
+        selectedCharacterID = id
+    }
+
+    // MARK: - 관계도 패널 / 세부 설정 창 (5단계 1.5차)
+
+    /// 관계도 패널을 열고 특정 인물을 선택한다. (인물 편집기의 "관계도" 버튼)
+    func openRelations(focusing characterID: UUID? = nil) {
+        sidePanel = .relations
+        if let characterID {
+            relationView.selectedNode = characterID
+            relationView.selectedRelation = nil
+        }
+    }
+
+    /// "세부 설정" 별도 창을 연다. (이미 열려 있으면 앞으로 가져온다.)
+    func openRelationDetail() {
+        guard document != nil else { return }
+        if let window = relationDetailWindow {
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
+        let root = RelationDetailView().environmentObject(self)
+        let controller = NSHostingController(rootView: root)
+        let window = NSWindow(contentViewController: controller)
+        window.title = "관계 세부 설정"
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        window.setContentSize(NSSize(width: 480, height: 680))
+        window.minSize = NSSize(width: 400, height: 420)
+        window.isReleasedWhenClosed = false
+        window.setFrameAutosaveName("InkwellRelationDetail")
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+        relationDetailWindow = window
+    }
+
+    /// 창을 닫을 때 정리. (windowWillClose 에서 호출)
+    private func closeRelationDetail() {
+        relationDetailWindow?.close()
+        relationDetailWindow = nil
     }
 
     // MARK: - 인물 관계 (5단계)
@@ -726,6 +880,34 @@ final class EditorSession: ObservableObject {
     func deleteRelation(_ id: UUID) {
         guard let doc = document else { return }
         run { try doc.deleteRelation(id) }
+    }
+
+    // --- 관계 종류 (1.5차) ---
+
+    func addRelationKind() {
+        guard let doc = document else { return }
+        // 새 종류 색은 기본 팔레트를 돌려 가며 고른다.
+        let palette = ["#2E9C9C", "#B5651D", "#6B8E23", "#C71585", "#4682B4", "#708090"]
+        let color = palette[doc.relationKinds.count % palette.count]
+        run { _ = try doc.addRelationKind(label: "새 종류", colorHex: color, isDashed: false) }
+    }
+
+    func updateRelationKind(_ kind: RelationKind) {
+        guard let doc = document else { return }
+        run { try doc.updateRelationKind(kind) }
+    }
+
+    func deleteRelationKind(_ id: String) {
+        guard let doc = document else { return }
+        run {
+            try doc.deleteRelationKind(id)
+            relationView.hiddenKinds.remove(id)
+        }
+    }
+
+    func resetRelationKinds() {
+        guard let doc = document else { return }
+        run { try doc.resetRelationKinds() }
     }
 
     func saveGraphPositions(_ positions: [UUID: GraphPoint]) {

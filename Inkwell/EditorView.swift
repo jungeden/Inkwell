@@ -29,43 +29,55 @@ import AppKit
 /// 에디터의 모양을 한곳에 모아 둔 설정. 나중에 설정 화면을 만들 때 여기만 바꾸면 된다.
 enum EditorStyle {
 
-    /// 본문 폰트. 소설에 어울리는 "AppleMyungjo"(애플 명조)를 우선 쓰고, 없으면 시스템 폰트.
-    static let font: NSFont = NSFont(name: "AppleMyungjo", size: 17) ?? .systemFont(ofSize: 17)
-
-    /// 문단 서식: 줄 간격 1.5배, 문단 사이 10pt.
-    static let paragraphStyle: NSParagraphStyle = {
-        let style = NSMutableParagraphStyle()
-        style.lineHeightMultiple = 1.5
-        style.paragraphSpacing = 10
-        return style
-    }()
-
-    /// 좌우 여백.
-    static let horizontalInset: CGFloat = 48
-
     /// 평소의 위아래 여백.
     static let normalVerticalInset: CGFloat = 40
 
+    /// 본문 폰트. 서체·크기는 모양 설정(AppearanceValues)에서 온다. (기본: 애플 명조 17pt)
+    static func font(_ v: AppearanceValues) -> NSFont { v.editorFont }
+
+    /// 문단 서식: 줄 간격 배수와 문단 사이 간격은 설정값.
+    static func paragraphStyle(_ v: AppearanceValues) -> NSParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        style.lineHeightMultiple = CGFloat(v.lineHeight)
+        style.paragraphSpacing = CGFloat(v.paragraphSpacing)
+        return style
+    }
+
     /// 집중 모드에서 "현재 문단 밖"의 글자 색 (본문색을 흐리게).
-    static var dimmedColor: NSColor { NSColor.textColor.withAlphaComponent(0.28) }
+    static func dimmedColor(_ v: AppearanceValues) -> NSColor {
+        v.resolvedTextColor.withAlphaComponent(0.28)
+    }
+
+    /// 본문 배경색 (고르지 않았으면 시스템 배경).
+    static func backgroundColor(_ v: AppearanceValues) -> NSColor {
+        v.customBackground ?? .textBackgroundColor
+    }
 
     /// 본문 전체에 적용할 기본 속성 묶음.
-    static var baseAttributes: [NSAttributedString.Key: Any] {
+    static func baseAttributes(_ v: AppearanceValues) -> [NSAttributedString.Key: Any] {
         [
-            .font: font,
-            .paragraphStyle: paragraphStyle,
-            .foregroundColor: NSColor.textColor      // 다크/라이트 모드에 자동 대응
+            .font: font(v),
+            .paragraphStyle: paragraphStyle(v),
+            .foregroundColor: v.resolvedTextColor      // 직접 고르지 않으면 다크/라이트 모드에 자동 대응
         ]
     }
 
-    /// 텍스트 뷰에 기본 서식을 적용한다. 텍스트를 프로그램으로 통째로 바꾼 직후에 호출해야 서식이 유지된다.
-    static func apply(to textView: NSTextView) {
-        textView.font = font
-        textView.defaultParagraphStyle = paragraphStyle
-        textView.typingAttributes = baseAttributes     // "앞으로 입력할 글자"의 서식
+    /// 텍스트 뷰에 기본 서식(서체·문단·색·배경)을 적용한다.
+    /// 텍스트를 프로그램으로 통째로 바꾼 직후, 그리고 모양 설정이 바뀐 직후에 호출한다.
+    static func apply(to textView: NSTextView, values v: AppearanceValues) {
+        let attributes = baseAttributes(v)
+        textView.font = font(v)
+        textView.defaultParagraphStyle = paragraphStyle(v)
+        textView.typingAttributes = attributes          // "앞으로 입력할 글자"의 서식
+
+        textView.drawsBackground = true
+        textView.backgroundColor = backgroundColor(v)
+        textView.insertionPointColor = v.resolvedTextColor
+        textView.enclosingScrollView?.drawsBackground = true
+        textView.enclosingScrollView?.backgroundColor = backgroundColor(v)
 
         if let storage = textView.textStorage, storage.length > 0 {
-            storage.setAttributes(baseAttributes, range: NSRange(location: 0, length: storage.length))
+            storage.setAttributes(attributes, range: NSRange(location: 0, length: storage.length))
         }
     }
 }
@@ -85,6 +97,9 @@ struct EditorView: NSViewRepresentable {
 
     /// 타자기 스크롤: 커서가 있는 줄을 항상 화면 세로 중앙에 유지.
     var typewriterMode: Bool
+
+    /// 모양 설정(서체·크기·줄 간격·여백·색). 설정 창에서 바뀌면 이 값이 바뀌어 다시 적용된다.
+    var appearance: AppearanceValues
 
     /// 사용자가 "실제로 글을 고쳤을 때" 호출되는 콜백. (프로그램이 텍스트를 바꿀 때는 호출되지 않는다.)
     var onEdit: () -> Void
@@ -139,11 +154,23 @@ struct EditorView: NSViewRepresentable {
 
         // --- 초기 본문 + 서식 ---
         textView.string = text
-        EditorStyle.apply(to: textView)
+        EditorStyle.apply(to: textView, values: appearance)
 
         // --- 모드 초기 적용 ---
         let coordinator = context.coordinator
         coordinator.textView = textView
+        coordinator.lastAppearance = appearance
+
+        // 창 폭이 바뀌면 본문 폭 제한(가운데 정렬)을 다시 계산한다.
+        scrollView.contentView.postsFrameChangedNotifications = true
+        coordinator.frameObserver = NotificationCenter.default.addObserver(
+            forName: NSView.frameDidChangeNotification, object: scrollView.contentView, queue: .main
+        ) { [weak coordinator, weak textView] _ in
+            MainActor.assumeIsolated {
+                guard let coordinator, let textView else { return }
+                coordinator.updateInsets(of: textView)
+            }
+        }
         coordinator.lastFocusMode = focusMode
         coordinator.lastTypewriterMode = typewriterMode
         coordinator.lastSpecs = characters
@@ -170,11 +197,20 @@ struct EditorView: NSViewRepresentable {
         var textReplaced = false
         if textView.string != text {
             textView.string = text
-            EditorStyle.apply(to: textView)
+            EditorStyle.apply(to: textView, values: appearance)
             textView.undoManager?.removeAllActions()   // 새 챕터에서 ⌘Z 로 이전 챕터가 되살아나지 않게
             textView.setSelectedRange(NSRange(location: 0, length: 0))
             textView.scrollToBeginningOfDocument(nil)
             textReplaced = true
+        }
+
+        // 1.5) 모양 설정이 바뀐 순간: 서체·색·여백을 다시 입힌다.
+        var appearanceChanged = false
+        if coordinator.lastAppearance != appearance {
+            coordinator.lastAppearance = appearance
+            EditorStyle.apply(to: textView, values: appearance)
+            coordinator.updateInsets(of: textView)
+            appearanceChanged = true
         }
 
         // 2) 모드 변경 반영 (바뀐 순간에만)
@@ -183,7 +219,7 @@ struct EditorView: NSViewRepresentable {
             coordinator.updateInsets(of: textView)
             coordinator.scrollCaretToCenter(in: textView)
         }
-        if coordinator.lastFocusMode != focusMode || textReplaced {
+        if coordinator.lastFocusMode != focusMode || textReplaced || appearanceChanged {
             coordinator.lastFocusMode = focusMode
             coordinator.applyFocusDimming(to: textView)
         }
@@ -229,6 +265,16 @@ struct EditorView: NSViewRepresentable {
         /// 마지막으로 반영한 모드 값. (바뀐 순간만 감지하기 위해 기억해 둔다.)
         var lastFocusMode = false
         var lastTypewriterMode = false
+
+        /// 마지막으로 적용한 모양 설정.
+        var lastAppearance = AppearanceValues()
+
+        /// 창 크기 변화 감시자 (본문 폭 제한용).
+        var frameObserver: NSObjectProtocol?
+
+        deinit {
+            if let frameObserver { NotificationCenter.default.removeObserver(frameObserver) }
+        }
 
         /// 집중 모드의 흐림 효과가 현재 적용된 상태인가.
         private var dimmingActive = false
@@ -371,8 +417,16 @@ struct EditorView: NSViewRepresentable {
                 ? max(EditorStyle.normalVerticalInset, scroll.contentView.bounds.height / 2)
                 : EditorStyle.normalVerticalInset
 
-            if textView.textContainerInset.height != vertical {
-                textView.textContainerInset = NSSize(width: EditorStyle.horizontalInset, height: vertical)
+            // 좌우 여백: 설정값. 본문 폭 제한이 켜져 있으면 남는 폭을 양쪽 여백으로 나눠 글을 가운데로 모은다.
+            let values = parent.appearance
+            var horizontal = CGFloat(values.horizontalMargin)
+            if values.maxTextWidth > 0 {
+                horizontal = max(horizontal, (scroll.contentView.bounds.width - CGFloat(values.maxTextWidth)) / 2)
+            }
+
+            let target = NSSize(width: horizontal, height: vertical)
+            if textView.textContainerInset != target {
+                textView.textContainerInset = target
             }
         }
 
@@ -403,7 +457,7 @@ struct EditorView: NSViewRepresentable {
             let paragraph = ns.paragraphRange(for: NSRange(location: caret, length: 0))
 
             // 3) 문단 앞과 뒤를 흐리게
-            let dim = EditorStyle.dimmedColor
+            let dim = EditorStyle.dimmedColor(parent.appearance)
             if paragraph.location > 0 {
                 layoutManager.addTemporaryAttribute(.foregroundColor, value: dim,
                                                     forCharacterRange: NSRange(location: 0, length: paragraph.location))

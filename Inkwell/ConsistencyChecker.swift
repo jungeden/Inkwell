@@ -20,7 +20,7 @@ import Foundation
 // MARK: - 입력/출력 타입
 
 /// 분석에 넘기는 챕터 한 편. (파일에서 읽은 본문 + 위치 정보)
-struct ChapterText {
+nonisolated struct ChapterText {
     let id: UUID
     let title: String
     let volumeTitle: String
@@ -28,7 +28,7 @@ struct ChapterText {
 }
 
 /// 본문 속 한 지점. (결과를 눌렀을 때 그 위치로 이동하는 데 쓴다.)
-struct VariantLocation {
+nonisolated struct VariantLocation {
     let chapterID: UUID
     let chapterTitle: String
     let location: Int
@@ -36,7 +36,7 @@ struct VariantLocation {
 }
 
 /// "이 단어는 등록된 이름의 오타가 아닐까?" 후보 하나.
-struct NameVariant: Identifiable {
+nonisolated struct NameVariant: Identifiable {
     /// 본문에 나온 의심스러운 표기. (예: 세전)
     let variant: String
     /// 가까운 정식 표기. (예: 세진)
@@ -56,7 +56,7 @@ struct NameVariant: Identifiable {
 }
 
 /// 표기 점검에서 찾은 문제 한 건.
-struct NotationIssue: Identifiable {
+nonisolated struct NotationIssue: Identifiable {
     let id = UUID()
     let kind: String
     let chapterID: UUID
@@ -67,7 +67,7 @@ struct NotationIssue: Identifiable {
 }
 
 /// 인물 등장 현황 한 줄.
-struct AppearanceRow: Identifiable {
+nonisolated struct AppearanceRow: Identifiable {
     let id: UUID                    // 인물 ID
     let name: String
     let total: Int
@@ -76,7 +76,7 @@ struct AppearanceRow: Identifiable {
     let lastChapter: String?
 }
 
-struct ConsistencyReport {
+nonisolated struct ConsistencyReport {
     var variants: [NameVariant]
     var notation: [NotationIssue]
     /// "말줄임표: ... 3회, … 12회, …… 40회 → 혼용" 같은 한 줄 요약들.
@@ -86,7 +86,7 @@ struct ConsistencyReport {
 
 // MARK: - 점검기
 
-enum ConsistencyChecker {
+nonisolated enum ConsistencyChecker {
 
     static func run(chapters: [ChapterText],
                     characters: [StoryCharacter],

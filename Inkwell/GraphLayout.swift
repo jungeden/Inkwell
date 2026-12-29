@@ -17,7 +17,7 @@ import AppKit
 
 // MARK: - 자동 배치
 
-enum GraphLayout {
+nonisolated enum GraphLayout {
 
     /// 가상 평면의 크기. 처음 배치할 때만 쓰고, 이후엔 사용자가 어디로든 끌어다 놓을 수 있다.
     static let space = CGSize(width: 1000, height: 700)
@@ -124,7 +124,7 @@ enum GraphLayout {
 // MARK: - 공동 등장 제안
 
 /// "이 두 인물은 본문에서 자주 함께 나온다"는 후보 한 쌍.
-struct PairSuggestion: Identifiable, Hashable {
+nonisolated struct PairSuggestion: Identifiable, Hashable {
     let a: UUID
     let b: UUID
     /// 두 사람이 같은 문단에 함께 나온 문단 수.
@@ -135,7 +135,7 @@ struct PairSuggestion: Identifiable, Hashable {
     var id: String { RelationSuggester.pairKey(a, b) }
 }
 
-enum RelationSuggester {
+nonisolated enum RelationSuggester {
 
     /// 순서와 상관없이 같은 쌍이면 같은 키.
     static func pairKey(_ a: UUID, _ b: UUID) -> String {
@@ -200,14 +200,14 @@ enum RelationSuggester {
 
 // MARK: - 그릴 장면
 
-struct GraphNodeItem {
+nonisolated struct GraphNodeItem {
     let id: UUID
     let name: String
     let color: Color
     let position: CGPoint
 }
 
-struct GraphEdgeItem {
+nonisolated struct GraphEdgeItem {
     let id: UUID
     let from: UUID
     let to: UUID
@@ -217,14 +217,14 @@ struct GraphEdgeItem {
 }
 
 /// 곡선(2차 베지어) 하나의 기하: 시작점, 제어점, 끝점. (가상 좌표, 노드 중심 기준)
-struct EdgeGeometry {
+nonisolated struct EdgeGeometry {
     let start: CGPoint
     let control: CGPoint
     let end: CGPoint
 }
 
 /// 그리는 색 모음. 화면(다크 모드 대응)과 내보내기(흰 배경)가 다르다.
-struct GraphStyle {
+nonisolated struct GraphStyle {
     var background: Color?
     var text: Color
     var labelBackground: Color
@@ -244,7 +244,7 @@ struct GraphStyle {
                                   showLegend: true)
 }
 
-struct GraphScene {
+nonisolated struct GraphScene {
 
     var nodes: [GraphNodeItem]
     var edges: [GraphEdgeItem]
@@ -413,7 +413,9 @@ struct GraphScene {
 
         // 4) 범례 (내보내기 그림에만)
         if style.showLegend {
-            let kinds = RelationKind.allCases.filter { kind in edges.contains { $0.kind == kind } }
+            // 그림에 실제로 쓰인 종류만, 처음 나온 순서대로 (id 로 중복 제거).
+            var seen = Set<String>()
+            let kinds = edges.map(\.kind).filter { seen.insert($0.id).inserted }
             var y = canvasSize.height - 16 - CGFloat(kinds.count) * 18
             for kind in kinds {
                 var line = Path()

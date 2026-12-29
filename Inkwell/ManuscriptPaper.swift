@@ -25,7 +25,7 @@ import AppKit
 
 // MARK: - 한 쪽
 
-struct ManuscriptPage {
+nonisolated struct ManuscriptPage {
     static let columns = 20
     static let rows = 10
 
@@ -38,7 +38,7 @@ struct ManuscriptPage {
 
 // MARK: - 글자 배치
 
-struct ManuscriptLayout {
+nonisolated struct ManuscriptLayout {
 
     private(set) var pages: [ManuscriptPage] = []
     private var row = 0
@@ -137,7 +137,7 @@ struct ManuscriptLayout {
 
 // MARK: - PDF 그리기
 
-enum ManuscriptPaper {
+nonisolated enum ManuscriptPaper {
 
     // A4 가로 (pt). 20칸 × 10줄 격자를 가운데에 둔다.
     private static let pageWidth: CGFloat = 842
