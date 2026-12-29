@@ -209,10 +209,25 @@ private struct NoteTab: View {
 
                 Divider()
 
-                if let id = session.selectedNoteID,
+                if session.centerMode != .chapter {
+                    // 같은 노트를 두 곳에서 동시에 편집하면 서로 덮어쓰게 되므로, 가운데에서 편집 중일 땐 패널에 편집창을 두지 않는다.
+                    centerActiveHint
+                } else if let id = session.selectedNoteID,
                    let note = all.first(where: { $0.id == id }) {
-                    NoteEditor(note: note)
-                        .id(note.id)
+                    VStack(spacing: 6) {
+                        HStack {
+                            Spacer()
+                            Button {
+                                session.centerMode = .note
+                            } label: {
+                                Label("가운데 창에서 크게 편집", systemImage: "arrow.up.left.and.arrow.down.right")
+                            }
+                            .controlSize(.small)
+                            .help("가운데 편집 영역을 노트 편집으로 바꿉니다. (⌥⌘2)")
+                        }
+                        NoteEditor(note: note, center: false)
+                            .id(note.id)
+                    }
                 } else {
                     Text("목록에서 노트를 고르세요.")
                         .font(.callout)
@@ -221,6 +236,24 @@ private struct NoteTab: View {
                 }
             }
         }
+    }
+
+    /// 가운데 창이 노트 편집/분할 상태일 때 패널 아래쪽에 보이는 안내.
+    private var centerActiveHint: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "rectangle.center.inset.filled")
+                .font(.title2)
+                .foregroundStyle(.secondary)
+            Text("노트는 가운데 창에서 편집 중입니다.")
+                .font(.callout)
+            Text("여기서는 목록으로 노트를 고르기만 하세요.\n(가운데를 '본문'으로 되돌리면 이 패널에서도 편집할 수 있습니다.)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+            Button("가운데를 '본문'으로 되돌리기") { session.centerMode = .chapter }
+                .controlSize(.small)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func row(_ note: SettingNote) -> some View {
@@ -242,343 +275,5 @@ private struct NoteTab: View {
             Divider()
             Button("삭제", role: .destructive) { session.deleteNote(note.id) }
         }
-    }
-}
-
-// MARK: - 설정 노트 편집창
-
-private struct NoteEditor: View {
-
-    @EnvironmentObject var session: EditorSession
-    /// 노트 편집기의 서체·크기·색은 "모양 설정"에서 바꾼다.
-    @ObservedObject private var appearance = AppearanceSettings.shared
-
-    let note: SettingNote
-
-    private enum Mode { case edit, preview }
-
-    @State private var title: String
-    @State private var kind: NoteKind
-    /// 태그·별칭 입력창의 글자("세계관, 마법"). 저장할 때 배열로 쪼갠다.
-    @State private var tagText: String
-    @State private var aliasText: String
-    @State private var folder: String
-    @State private var bodyText = ""
-    @State private var mode: Mode = .edit
-    /// 이 노트를 가리키는 노트·인물 메모. (열릴 때와 저장한 뒤에 다시 계산)
-    @State private var backlinks: [Backlink] = []
-    /// 파일에서 본문을 다 읽었는가. 읽기 전에 저장이 일어나 빈 내용으로 덮어쓰는 사고를 막는다.
-    @State private var loaded = false
-    @State private var saveTask: Task<Void, Never>?
-    @State private var showDeleteConfirm = false
-    @State private var showOutline = false
-    /// 목차를 눌렀을 때 에디터에 전달하는 이동 위치.
-    @State private var jumpTo: NSRange?
-    /// 마지막으로 "링크 갱신까지 끝낸" 제목. 제목을 바꾸고 확정할 때 이 값과 비교해 [[링크]] 를 고친다.
-    @State private var committedTitle: String
-    @FocusState private var titleFocused: Bool
-
-    init(note: SettingNote) {
-        self.note = note
-        _title = State(initialValue: note.title)
-        _kind = State(initialValue: note.kind)
-        _tagText = State(initialValue: note.tags.joined(separator: ", "))
-        _aliasText = State(initialValue: note.aliases.joined(separator: ", "))
-        _folder = State(initialValue: note.folder)
-        _committedTitle = State(initialValue: note.title)
-    }
-
-    private var theme: NoteTheme { appearance.values.noteTheme }
-
-    // MARK: 화면
-
-    var body: some View {
-        // 노트 편집창은 길어질 수 있으니 전체를 스크롤할 수 있게 한다.
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    TextField("제목", text: $title)
-                        .textFieldStyle(.roundedBorder)
-                        .font(.headline)
-                        .focused($titleFocused)
-                        .onSubmit { commitTitle() }
-
-                    Button {
-                        session.setNotePinned(note.id, pinned: !currentPinned)
-                    } label: {
-                        Image(systemName: currentPinned ? "pin.fill" : "pin")
-                    }
-                    .buttonStyle(.borderless)
-                    .help(currentPinned ? "고정 해제" : "목록 맨 위에 고정")
-                }
-                // 제목 입력창에서 벗어나면 이름 변경을 확정한다.
-                .onChange(of: titleFocused) { _, focused in if !focused { commitTitle() } }
-
-                HStack(spacing: 6) {
-                    Picker("", selection: $kind) {
-                        ForEach(NoteKind.allCases) { Text($0.label).tag($0) }
-                    }
-                    .labelsHidden()
-                    .frame(width: 110)
-
-                    TextField("태그 (쉼표로 구분: 세계관, 마법)", text: $tagText)
-                        .textFieldStyle(.roundedBorder)
-                }
-                .controlSize(.small)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    TextField("별칭 (쉼표로 구분) — [[별칭]] 으로도 이 노트를 가리킬 수 있습니다", text: $aliasText)
-                        .textFieldStyle(.roundedBorder)
-                        .controlSize(.small)
-                }
-
-                HStack(spacing: 6) {
-                    TextField("폴더 (비워 두면 없음)", text: $folder)
-                        .textFieldStyle(.roundedBorder)
-                    Menu {
-                        let folders = session.document?.noteFolders ?? []
-                        if folders.isEmpty {
-                            Text("만들어 둔 폴더가 없습니다.")
-                        } else {
-                            ForEach(folders, id: \.self) { name in
-                                Button(name) { folder = name }
-                            }
-                        }
-                        Divider()
-                        Button("폴더 없음") { folder = "" }
-                    } label: { Image(systemName: "folder") }
-                        .menuIndicator(.hidden)
-                        .fixedSize()
-                        .help("기존 폴더에서 고르기")
-                }
-                .controlSize(.small)
-
-                outlineSection
-
-                Picker("", selection: $mode) {
-                    Text("편집").tag(Mode.edit)
-                    Text("미리보기").tag(Mode.preview)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-
-                content
-                    .frame(minHeight: 260)
-                    .background(theme.background.map { Color(nsColor: $0) } ?? Color.clear)
-                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(Color.secondary.opacity(0.3)))
-
-                Text(mode == .edit
-                     ? "마크다운: # 제목, - 목록, - [ ] 체크박스, | 표 |, ⌘B 굵게, ⌘I 기울임. [[ 를 치면 이름 자동완성, ⌘+클릭으로 [[링크]] 이동."
-                     : "체크박스를 눌러 바꿀 수 있고, [[링크]] 는 클릭하면 열립니다.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-
-                linksSection
-
-                HStack {
-                    Button("본문에서 언급된 곳 찾기") {
-                        saveNow()
-                        session.findInProject(noteID: note.id)
-                    }
-                    .help("제목과 별칭이 챕터 본문 어디에 나오는지 검색 패널에서 보여 줍니다.")
-                    Button("메모 앱으로") {
-                        saveNow()
-                        session.sendToNotes(.settingNote(note.id))
-                    }
-                    Spacer()
-                    Button("삭제", role: .destructive) { showDeleteConfirm = true }
-                }
-                .controlSize(.small)
-            }
-        }
-        .onAppear {
-            if let doc = session.document {
-                bodyText = doc.readNote(note)
-            }
-            loaded = true
-            refreshBacklinks()
-        }
-        .onChange(of: title) { _, _ in scheduleSave() }
-        .onChange(of: kind) { _, _ in scheduleSave() }
-        .onChange(of: tagText) { _, _ in scheduleSave() }
-        .onChange(of: aliasText) { _, _ in scheduleSave() }
-        .onChange(of: folder) { _, _ in scheduleSave() }
-        .onChange(of: bodyText) { _, _ in scheduleSave() }
-        .onDisappear {
-            saveTask?.cancel()
-            if loaded {
-                saveNow()
-                commitTitle()
-            }
-        }
-        .confirmationDialog("'\(title)' 노트를 삭제할까요?",
-                            isPresented: $showDeleteConfirm,
-                            titleVisibility: .visible) {
-            Button("휴지통으로 이동", role: .destructive) {
-                saveTask?.cancel()
-                loaded = false             // 삭제 직후 onDisappear 가 다시 저장하지 않도록
-                session.deleteNote(note.id)
-            }
-            Button("취소", role: .cancel) {}
-        } message: {
-            Text("노트 파일은 휴지통으로 이동합니다.")
-        }
-    }
-
-    /// 목록 파일에 저장된 현재 고정 상태. (note 는 열릴 때의 사본이라 최신 값을 문서에서 읽는다.)
-    private var currentPinned: Bool {
-        session.document?.settingNotes.first(where: { $0.id == note.id })?.pinned ?? note.pinned
-    }
-
-    @ViewBuilder
-    private var content: some View {
-        switch mode {
-        case .edit:
-            MarkdownNoteEditor(text: $bodyText,
-                               linkSignature: linkSignature,
-                               resolve: { session.document?.resolveLink($0) ?? .missing($0) },
-                               onOpenLink: { target in
-                                   saveNow(); commitTitle()
-                                   session.openWikiLink(target)
-                               },
-                               theme: theme,
-                               completionProvider: { typed in
-                                   session.document?.linkCompletions(matching: typed) ?? []
-                               },
-                               jumpTo: $jumpTo)
-        case .preview:
-            MarkdownPreview(text: bodyText,
-                            resolve: { session.document?.resolveLink($0) ?? .missing($0) },
-                            onToggleCheckbox: { toggleCheckbox(line: $0) },
-                            onOpenLink: { target in
-                                saveNow(); commitTitle()
-                                session.openWikiLink(target)
-                            },
-                            theme: theme)
-        }
-    }
-
-    /// 목차: 제목(#) 줄이 2개 이상일 때만 보인다. 누르면 편집 모드로 바꾸고 그 위치로 이동.
-    @ViewBuilder
-    private var outlineSection: some View {
-        let headings = NoteOutline.headings(in: bodyText)
-        if headings.count >= 2 {
-            DisclosureGroup(isExpanded: $showOutline) {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(headings) { h in
-                        Button {
-                            mode = .edit
-                            jumpTo = NSRange(location: h.location, length: 0)
-                        } label: {
-                            Text(h.title)
-                                .lineLimit(1)
-                                .font(h.level <= 2 ? .callout.bold() : .callout)
-                                .padding(.leading, CGFloat(h.level - 1) * 12)
-                        }
-                        .buttonStyle(.link)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } label: {
-                Label("목차 (\(headings.count))", systemImage: "list.bullet.indent")
-                    .font(.caption)
-            }
-        }
-    }
-
-    /// 연결 목록: 이 노트가 가리키는 곳 / 이 노트를 언급한 곳
-    @ViewBuilder
-    private var linksSection: some View {
-        let outgoing = session.document?.outgoingLinks(inBody: bodyText) ?? []
-
-        if !outgoing.isEmpty || !backlinks.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                if !outgoing.isEmpty {
-                    Text("이 노트가 가리키는 곳").font(.caption).foregroundStyle(.secondary)
-                    ForEach(Array(outgoing.enumerated()), id: \.offset) { _, item in
-                        Button { saveNow(); commitTitle(); session.openWikiLink(item.label) } label: {
-                            switch item.target {
-                            case .note:      Label(item.label, systemImage: "doc.text")
-                            case .character: Label(item.label, systemImage: "person")
-                            case .missing:   Label("\(item.label) (없음 · 눌러서 만들기)", systemImage: "plus.circle")
-                                                .foregroundStyle(.orange)
-                            }
-                        }
-                        .buttonStyle(.link)
-                        .controlSize(.small)
-                    }
-                }
-                BacklinkList(title: "이 노트를 언급한 곳", items: backlinks)
-            }
-        }
-    }
-
-    // MARK: 도우미
-
-    /// 링크 해석 결과가 달라질 수 있는 상황에서 값이 바뀌는 서명. (노트 제목·별칭, 인물 이름이 바뀌면 서식을 다시 입힌다.)
-    private var linkSignature: Int {
-        var hasher = Hasher()
-        for n in session.document?.settingNotes ?? [] { hasher.combine(n.allTerms) }
-        for c in session.document?.characters ?? [] { hasher.combine(c.allTerms) }
-        return hasher.finalize()
-    }
-
-    private static func splitList(_ text: String, stripHash: Bool = false) -> [String] {
-        var trim = CharacterSet.whitespaces
-        if stripHash { trim.formUnion(CharacterSet(charactersIn: "#")) }
-        return text.split(whereSeparator: { ",，、".contains($0) })
-            .map { $0.trimmingCharacters(in: trim) }
-            .filter { !$0.isEmpty }
-    }
-
-    /// "세계관, #마법" → ["세계관", "마법"]
-    private var parsedTags: [String] { Self.splitList(tagText, stripHash: true) }
-    private var parsedAliases: [String] { Self.splitList(aliasText) }
-
-    /// 미리보기에서 체크박스를 눌렀을 때 본문의 해당 줄 `[ ]` ↔ `[x]` 를 바꾼다.
-    private func toggleCheckbox(line: Int) {
-        var lines = bodyText.components(separatedBy: "\n")
-        guard line >= 0, line < lines.count else { return }
-        let text = lines[line]
-        if let range = text.range(of: "[ ]") {
-            lines[line] = text.replacingCharacters(in: range, with: "[x]")
-        } else if let range = text.range(of: "[x]") ?? text.range(of: "[X]") {
-            lines[line] = text.replacingCharacters(in: range, with: "[ ]")
-        }
-        bodyText = lines.joined(separator: "\n")
-    }
-
-    private func refreshBacklinks() {
-        backlinks = session.document?.backlinks(toNote: note.id) ?? []
-    }
-
-    private func scheduleSave() {
-        guard loaded else { return }
-        saveTask?.cancel()
-        let t = title, b = bodyText, k = kind, tags = parsedTags, al = parsedAliases, f = folder
-        saveTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 600_000_000)
-            guard !Task.isCancelled else { return }
-            session.saveNote(note.id, title: t, body: b, kind: k, tags: tags, aliases: al, folder: f)
-            refreshBacklinks()
-        }
-    }
-
-    private func saveNow() {
-        guard loaded else { return }
-        saveTask?.cancel()
-        session.saveNote(note.id, title: title, body: bodyText, kind: kind, tags: parsedTags,
-                         aliases: parsedAliases, folder: folder)
-    }
-
-    /// 제목 변경을 확정한다: 저장한 뒤, 다른 노트·인물 메모의 [[옛 제목]] 을 새 제목으로 고친다.
-    /// (글자를 칠 때마다가 아니라 Return / 입력창 벗어남 / 다른 노트로 이동 / 패널 닫힘 때만 한 번.)
-    private func commitTitle() {
-        guard loaded else { return }
-        let newTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !newTitle.isEmpty, newTitle != committedTitle else { return }
-        saveNow()
-        session.renameNoteLinks(noteID: note.id, from: committedTitle, to: newTitle)
-        committedTitle = newTitle
     }
 }

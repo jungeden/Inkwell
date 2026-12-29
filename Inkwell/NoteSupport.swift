@@ -233,7 +233,7 @@ extension ProjectDocument {
 
     /// 모든 노트 본문과 인물 메모를 읽어, (출처, 가리키는 대상) 쌍을 만든다.
     /// 노트 파일을 전부 읽으므로 "창을 열 때 / 저장한 뒤"처럼 가끔만 부른다. (노트는 작은 텍스트 파일이다.)
-    private func allLinkPairs() -> [(from: Backlink, to: LinkTarget)] {
+    func allLinkPairs() -> [(from: Backlink, to: LinkTarget)] {
         var pairs: [(from: Backlink, to: LinkTarget)] = []
 
         for note in settingNotes {

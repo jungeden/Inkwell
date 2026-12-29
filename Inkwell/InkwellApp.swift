@@ -138,6 +138,25 @@ struct InkwellCommands: Commands {
             .keyboardShortcut("r", modifiers: [.command, .shift])
             .disabled(session?.document == nil)
 
+            Button("설정 지도 패널") {
+                session?.toggleSidePanel(.linkMap)
+            }
+            .keyboardShortcut("m", modifiers: [.command, .shift])
+            .disabled(session?.document == nil)
+
+            Divider()
+
+            // 가운데 영역 전환: 본문 / 설정 노트 / 분할
+            Button("가운데: 본문") { session?.centerMode = .chapter }
+                .keyboardShortcut("1", modifiers: [.command, .option])
+                .disabled(session?.document == nil)
+            Button("가운데: 설정 노트") { session?.centerMode = .note }
+                .keyboardShortcut("2", modifiers: [.command, .option])
+                .disabled(session?.document == nil)
+            Button("가운데: 본문 | 노트 분할") { session?.centerMode = .split }
+                .keyboardShortcut("3", modifiers: [.command, .option])
+                .disabled(session?.document == nil)
+
             Divider()
 
             // 화면 구성: 오른쪽 패널 / 하단 상태바 숨기기·보이기

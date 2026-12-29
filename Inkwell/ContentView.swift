@@ -115,8 +115,8 @@ struct WorkspaceView: View {
           // 창이 좁아져도 에디터 열이 최소 폭(360pt)을 지키도록, 패널 너비를 남는 공간 안으로 줄여서 쓴다.
           GeometryReader { geo in
             HStack(spacing: 0) {
-                editorColumn
-                    .frame(minWidth: 360)
+                centerArea
+                    .frame(minWidth: centerMinWidth)
 
                 // 오른쪽 패널 (검색 / 이전 버전 / 인물 / 설정 노트 / 관계도 / 분석). 왼쪽 가장자리를 끌면 너비가 바뀐다.
                 if let panel = session.sidePanel {
@@ -128,10 +128,11 @@ struct WorkspaceView: View {
                         case .characters: CharacterPanel()
                         case .notes:      NotePanel()
                         case .relations:  RelationPanel()
+                        case .linkMap:    LinkMapPanel()
                         case .analysis:   AnalysisPanel()
                         }
                     }
-                    .frame(width: CGFloat(min(clampedPanelWidth, max(minPanelWidth, Double(geo.size.width) - 360))))
+                    .frame(width: CGFloat(min(clampedPanelWidth, max(minPanelWidth, Double(geo.size.width) - Double(centerMinWidth)))))
                 }
             }
           }
@@ -163,6 +164,11 @@ struct WorkspaceView: View {
                     Label("관계도", systemImage: "point.3.connected.trianglepath.dotted")
                 }
                 .help("인물 관계도 (⇧⌘R)")
+
+                Button { session.toggleSidePanel(.linkMap) } label: {
+                    Label("설정 지도", systemImage: "circle.hexagongrid")
+                }
+                .help("설정 노트·인물이 [[링크]]로 이어진 지도 (⇧⌘M)")
 
                 Button { session.toggleSidePanel(.analysis) } label: {
                     Label("분석·점검", systemImage: "chart.bar.doc.horizontal")
@@ -262,6 +268,51 @@ struct WorkspaceView: View {
             return "\(doc.meta.title) — \(chapter.title)"
         }
         return doc.meta.title
+    }
+
+    /// 가운데 영역의 최소 너비. 분할일 때는 양쪽이 각각 300pt 이상 되도록 넓힌다.
+    private var centerMinWidth: CGFloat {
+        session.centerMode == .split ? 640 : 360
+    }
+
+    /// 가운데 영역: 위의 탭바(본문 | 노트 | 분할) + 선택한 모드의 내용.
+    ///   본문  챕터 에디터(+상태바)      노트  설정 노트 편집      분할  왼쪽 본문 | 오른쪽 노트
+    private var centerArea: some View {
+        VStack(spacing: 0) {
+            centerTabBar
+            Divider()
+            switch session.centerMode {
+            case .chapter:
+                editorColumn
+            case .note:
+                NoteCenterPane()
+            case .split:
+                HSplitView {
+                    editorColumn
+                        .frame(minWidth: 300)
+                    NoteCenterPane()
+                        .frame(minWidth: 300)
+                }
+            }
+        }
+    }
+
+    private var centerTabBar: some View {
+        HStack(spacing: 10) {
+            Picker("", selection: $session.centerMode) {
+                Label("본문", systemImage: "doc.text").tag(EditorSession.CenterMode.chapter)
+                Label("노트", systemImage: "note.text").tag(EditorSession.CenterMode.note)
+                Label("분할", systemImage: "rectangle.split.2x1").tag(EditorSession.CenterMode.split)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 230)
+            .help("가운데 영역: 본문 (⌥⌘1) · 노트 (⌥⌘2) · 본문|노트 분할 (⌥⌘3)")
+
+            Spacer()
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
     }
 
     /// 에디터 + 상태바. 챕터가 선택되지 않았으면 안내 문구.

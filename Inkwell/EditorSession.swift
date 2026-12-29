@@ -72,6 +72,10 @@ final class EditorSession: ObservableObject {
     /// 뒤로/앞으로 이동 중에는 기록을 새로 쌓지 않기 위한 표시.
     private var isNavigatingNotes = false
 
+    /// 가운데 영역에 무엇을 보이는가. 본문(챕터) / 설정 노트 / 둘을 나란히. (1.5차 추가)
+    enum CenterMode: String { case chapter, note, split }
+    @Published var centerMode: CenterMode = .chapter
+
     /// 빠른 열기(⌘P) 시트 표시 여부.
     @Published var showQuickOpen = false
 
@@ -129,6 +133,7 @@ final class EditorSession: ObservableObject {
         case characters    // 인물 (5단계 1.5차에서 설정 노트와 분리)
         case notes         // 설정 노트
         case relations     // 인물 관계도 (오른쪽 패널로 이동)
+        case linkMap       // 설정 지도: 노트·인물이 [[링크]]로 이어진 모양 (1.5차 추가)
         case analysis      // 4단계: 문체 통계 · 일관성 점검 · 등장 현황
     }
 
@@ -742,12 +747,12 @@ final class EditorSession: ObservableObject {
         run {
             switch doc.resolveLink(target) {
             case .note(let id):
-                sidePanel = .notes; selectedNoteID = id
+                openNote(id)
             case .character(let id):
                 sidePanel = .characters; selectedCharacterID = id
             case .missing(let name):
                 let id = try doc.addNote(title: name, kind: .general)
-                sidePanel = .notes; selectedNoteID = id
+                openNote(id)
             }
         }
     }
@@ -755,7 +760,7 @@ final class EditorSession: ObservableObject {
     /// 백링크 목록의 항목을 눌렀을 때.
     func openBacklink(_ backlink: Backlink) {
         switch backlink.source {
-        case .note(let id):      sidePanel = .notes; selectedNoteID = id
+        case .note(let id):      openNote(id)
         case .character(let id): sidePanel = .characters; selectedCharacterID = id
         }
     }
@@ -812,8 +817,11 @@ final class EditorSession: ObservableObject {
     }
 
     /// "최근 노트" 메뉴에서 고르거나 빠른 열기에서 노트를 고를 때.
+    ///
+    /// 가운데가 "본문"이면 본문과 노트를 나란히(분할) 보여 준다. 글을 쓰다가 설정을 찾아보는 흐름이 자연스럽도록.
+    /// 이미 노트/분할이면 그대로 두고 노트만 바꾼다. 오른쪽 패널은 건드리지 않는다.
     func openNote(_ id: UUID) {
-        sidePanel = .notes
+        if centerMode == .chapter { centerMode = .split }
         selectedNoteID = id
     }
 

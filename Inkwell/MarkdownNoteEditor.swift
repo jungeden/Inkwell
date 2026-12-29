@@ -163,6 +163,9 @@ final class NoteTextView: NSTextView {
     /// `[[` 자동완성 후보를 돌려주는 함수. 인자는 지금까지 친 글자. (노트 제목 + 인물 이름·별칭)
     var completionProvider: ((String) -> [String])?
 
+    /// 스니펫 팝업에서 방향키로 후보를 훑는 중인가. (훑는 동안 글자가 임시로 바뀌어 `/` 인식이 흔들리기 때문)
+    private var isSlashCompleting = false
+
     // 목록 줄: 들여쓰기, 기호, (체크박스), 내용
     private static let listRx = try! NSRegularExpression(
         pattern: "^([ \\t]*)([-*+])[ \\t]+(\\[[ xX]\\][ \\t]+)?(.*)$"
@@ -243,28 +246,91 @@ final class NoteTextView: NSTextView {
         return NSRange(location: NSNotFound, length: 0)
     }
 
-    /// 타이핑 직후 호출해서, `[[` 뒤라면 완성 팝업을 띄운다.
+    /// 스니펫 호출: 줄 맨 앞(들여쓰기 허용)의 `/` 뒤에서 커서까지(공백 없이) 친 글자의 범위. 아니면 {NSNotFound,0}.
+    /// 예) 줄이 `/표` 이고 커서가 끝이면 "표" 의 범위. (`/` 자체는 포함하지 않는다.)
+    private func slashQueryRange() -> NSRange {
+        let ns = string as NSString
+        let caret = selectedRange().location
+        guard selectedRange().length == 0, caret >= 1 else { return NSRange(location: NSNotFound, length: 0) }
+        let lineStart = ns.lineRange(for: NSRange(location: caret - 1, length: 0)).location
+
+        // 줄 앞의 공백/탭을 건너뛴 첫 글자가 `/` 여야 한다.
+        var i = lineStart
+        while i < caret, ns.character(at: i) == 0x20 || ns.character(at: i) == 0x09 { i += 1 }
+        guard i < caret, ns.character(at: i) == 0x2F /* / */ else { return NSRange(location: NSNotFound, length: 0) }
+
+        // `/` 뒤~커서 사이에 공백·줄바꿈이 있으면 스니펫 입력이 끝난 것이다.
+        for j in (i + 1)..<max(i + 1, caret) {
+            let ch = ns.character(at: j)
+            if ch == 0x20 || ch == 0x09 || ch == 0x0A { return NSRange(location: NSNotFound, length: 0) }
+        }
+        return NSRange(location: i + 1, length: caret - (i + 1))
+    }
+
+    /// 타이핑 직후 호출해서, `[[` 뒤이거나 줄 앞 `/` 뒤라면 완성 팝업을 띄운다.
     func triggerLinkCompletionIfNeeded() {
-        guard !hasMarkedText(), completionProvider != nil,
-              linkQueryRange().location != NSNotFound else { return }
-        complete(nil)
+        guard !hasMarkedText() else { return }
+        if completionProvider != nil, linkQueryRange().location != NSNotFound { complete(nil); return }
+        if slashQueryRange().location != NSNotFound { complete(nil) }
     }
 
     override var rangeForUserCompletion: NSRange {
         let r = linkQueryRange()
-        return r.location == NSNotFound ? super.rangeForUserCompletion : r
+        if r.location != NSNotFound { return r }
+        let slash = slashQueryRange()
+        return slash.location == NSNotFound ? super.rangeForUserCompletion : slash
     }
 
     override func completions(forPartialWordRange charRange: NSRange, indexOfSelectedItem index: UnsafeMutablePointer<Int>) -> [String]? {
-        guard linkQueryRange().location != NSNotFound, let provider = completionProvider else {
-            return super.completions(forPartialWordRange: charRange, indexOfSelectedItem: index)
-        }
         let typed = (string as NSString).substring(with: charRange)
-        index.pointee = 0
-        return provider(typed)
+        if linkQueryRange().location != NSNotFound, let provider = completionProvider {
+            index.pointee = 0
+            return provider(typed)
+        }
+        if slashQueryRange().location != NSNotFound {
+            index.pointee = 0
+            let labels = NoteSnippets.matching(typed).map { $0.label }
+            return labels.isEmpty ? nil : labels
+        }
+        return super.completions(forPartialWordRange: charRange, indexOfSelectedItem: index)
+    }
+
+    /// 확정한 스니펫을 그 자리의 `/글자` 대신 넣는다. `¶` 가 있으면 그 자리에 커서를 둔다.
+    private func insertSnippet(label: String, slashLocation: Int) {
+        guard let snippet = NoteSnippets.find(label: label) else { return }
+        let caret = selectedRange().location
+        guard slashLocation >= 0, caret >= slashLocation else { return }
+        let replaceRange = NSRange(location: slashLocation, length: caret - slashLocation)
+
+        var body = snippet.body
+        var cursorOffset: Int? = nil
+        if let mark = body.range(of: NoteSnippets.cursorMark) {
+            cursorOffset = (body[body.startIndex..<mark.lowerBound] as Substring).utf16.count
+            body.removeSubrange(mark)
+        }
+        insertText(body, replacementRange: replaceRange)
+        if let cursorOffset {
+            setSelectedRange(NSRange(location: slashLocation + cursorOffset, length: 0))
+        }
     }
 
     override func insertCompletion(_ word: String, forPartialWordRange charRange: NSRange, movement: Int, isFinal flag: Bool) {
+        // 스니펫(`/`) 완성: 확정(Return/Tab)일 때만 블록으로 바꾸고, 방향키로 훑는 동안·취소할 때는 건드리지 않는다.
+        if linkQueryRange().location == NSNotFound, slashQueryRange().location != NSNotFound || isSlashCompleting {
+            if !flag {
+                isSlashCompleting = true
+                super.insertCompletion(word, forPartialWordRange: charRange, movement: movement, isFinal: flag)
+                return
+            }
+            super.insertCompletion(word, forPartialWordRange: charRange, movement: movement, isFinal: flag)
+            isSlashCompleting = false
+            let confirmed = movement == NSTextMovement.return.rawValue || movement == NSTextMovement.tab.rawValue
+            if confirmed {
+                // charRange.location 은 `/` 바로 뒤. `/` 를 포함해 바꾼다.
+                insertSnippet(label: word, slashLocation: charRange.location - 1)
+            }
+            return
+        }
         guard linkQueryRange().location != NSNotFound || flag else {
             super.insertCompletion(word, forPartialWordRange: charRange, movement: movement, isFinal: flag)
             return
@@ -343,6 +409,12 @@ struct MarkdownNoteEditor: NSViewRepresentable {
 
     /// 목차를 눌렀을 때 이동할 위치. 값이 들어오면 그 위치로 커서·스크롤을 옮기고 바로 nil 로 비운다.
     var jumpTo: Binding<NSRange?> = .constant(nil)
+
+    /// 선택 범위가 바뀔 때마다 호출. (목차에서 "지금 읽는 곳" 강조, "선택한 글을 스니펫으로 저장"에 쓴다.)
+    var onSelection: ((NSRange) -> Void)? = nil
+
+    /// 값이 들어오면 커서 자리에 그 글을 넣고 nil 로 비운다. `¶` 가 있으면 그 자리에 커서를 둔다. (스니펫 메뉴용)
+    var insertRequest: Binding<String?> = .constant(nil)
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -424,6 +496,26 @@ struct MarkdownNoteEditor: NSViewRepresentable {
             // 뷰 갱신 도중에 @State 를 바꾸지 않도록 다음 턴에 비운다.
             DispatchQueue.main.async { jumpTo.wrappedValue = nil }
         }
+
+        // 스니펫 메뉴에서 온 삽입 요청. 뷰 갱신 도중에 글을 바꾸지 않도록 다음 턴에 처리한다.
+        if let request = insertRequest.wrappedValue {
+            DispatchQueue.main.async { [weak textView] in
+                guard let textView, !textView.hasMarkedText() else { insertRequest.wrappedValue = nil; return }
+                var body = request
+                var cursorOffset: Int? = nil
+                if let mark = body.range(of: NoteSnippets.cursorMark) {
+                    cursorOffset = body[body.startIndex..<mark.lowerBound].utf16.count
+                    body.removeSubrange(mark)
+                }
+                let at = textView.selectedRange()
+                textView.window?.makeFirstResponder(textView)
+                textView.insertText(body, replacementRange: at)
+                if let cursorOffset {
+                    textView.setSelectedRange(NSRange(location: at.location + cursorOffset, length: 0))
+                }
+                insertRequest.wrappedValue = nil
+            }
+        }
     }
 
     /// 배경색: 사용자 지정이 있으면 칠하고, 없으면 투명(시스템 기본)으로 둔다. 배경은 NoteEditor 쪽 .background 가 담당하므로 여기선 투명 유지.
@@ -450,6 +542,13 @@ struct MarkdownNoteEditor: NSViewRepresentable {
                 DispatchQueue.main.async { [weak noteView] in noteView?.triggerLinkCompletionIfNeeded() }
             }
             isDeleting = false
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let tv = notification.object as? NSTextView, let callback = parent.onSelection else { return }
+            let range = tv.selectedRange()
+            // 뷰 갱신 중에 상태를 바꾸지 않도록 다음 턴에 알린다.
+            DispatchQueue.main.async { callback(range) }
         }
 
         /// 직전 변경이 글자 삭제였는지. (삭제할 때마다 팝업이 다시 뜨면 성가시다.)
